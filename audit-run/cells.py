@@ -43,5 +43,11 @@ cells += [
      "run": "EVENER_GITLEAKS_REQUIRED=1 make -k secret-scan lint-generated lint-naming lint-gofmt lint-internal lint-prompt-eval lint-package-imports "
             "lint-js-toolchain-pins lint-repo-audit"},
 ]
+BEFORE = "254636d9fe4bc08a143a0573803ad93df8086bee"  # without the offline tests change
+agent_net = "^(TestSession_ExcludesConfiguredCredentialFromResponseEndpointArtifacts|TestUpgradeRunbookPreservesHistoryAndContinuesInFreshRoot|TestRestoreSession_PrunesRetiredCheapModelAndModelFallbacks)$"
+for when, subject in (("before", BEFORE), ("after", "")):
+    for mode in ("direct", "refuse", "wrong"):
+        for name, cache, what in (("hub", "tests-root", "./cmd/evener-hub net-hub.txt"), ("agent", "tests-nonroot", f"./agent {agent_net}"), ("install", "tests-root", ". ^TestInstallTarget$")):
+            cells.append({"name": f"net-{when}-{mode}-{name}", "kind": "net", "cache": cache, "net": f"{mode} {what}", "subject": subject})
 if __name__ == "__main__":
     print("cells=" + json.dumps([c for c in cells if re.search(sys.argv[1], c["name"])]))

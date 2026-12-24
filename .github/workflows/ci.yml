@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$BIN" "$OUT"
-          cp audit-run/trace.sh audit-run/summary.py audit-run/detail.py audit-run/untraced.py "$BIN/"
+          cp audit-run/trace.sh audit-run/summary.py audit-run/detail.py audit-run/untraced.py audit-run/net.sh audit-run/pr9363.patch audit-run/net-hub.txt audit-run/standin.py audit-run/wrongcatalog.py "$BIN/"
           go build -o "$BIN/evener-dev-engine" ./cmd/evener-dev/bin
           go build -o "$BIN/check" ./audit-run/check
 
@@ -64,11 +64,17 @@ jobs:
       # throwaway workflow.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.subject }}
+          ref: ${{ matrix.cell.subject || inputs.subject }}
           persist-credentials: false
 
-      - name: Build the auditor with main's rules
-        run: go build -o "$BIN/evener-dev" ./cmd/evener-dev/bin
+      - name: Build the auditor with the rules of main and pull request 9363
+        if: matrix.cell.kind != 'net'
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch claude/quirky-brown-xlcgxs-input-audit "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" /home/runner/audit/rules
+          cd /home/runner/audit/rules
+          git apply "$BIN/pr9363.patch"
+          go build -o "$BIN/evener-dev" ./cmd/evener-dev/bin
 
       - uses: ./.github/actions/enforcing-sandbox
 
@@ -82,7 +88,15 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           bash -c "$SETUP"
 
+      - name: Run with the network changed
+        if: matrix.cell.kind == 'net'
+        env:
+          NET: ${{ matrix.cell.net }}
+          DETAIL: ${{ !matrix.cell.subject }}
+        run: bash "$BIN/net.sh"
+
       - name: Trace
+        if: matrix.cell.kind != 'net'
         env:
           KIND: ${{ matrix.cell.kind }}
           LANE: ${{ matrix.cell.lane }}
@@ -90,15 +104,15 @@ jobs:
         run: bash "$BIN/trace.sh"
 
       - name: Report
-        if: always()
+        if: always() && matrix.cell.kind != 'net'
         run: python3 "$BIN/summary.py" "$OUT" 0 30
 
       - name: Report the rest
-        if: always()
+        if: always() && matrix.cell.kind != 'net'
         run: python3 "$BIN/summary.py" "$OUT" 30 15
 
       - name: Files each test touched
-        if: always()
+        if: always() && matrix.cell.kind != 'net'
         run: python3 "$BIN/detail.py" "$OUT"
 
       - name: Skipped tests without the tracer
@@ -109,7 +123,7 @@ jobs:
         run: gzip -f "$OUT"/observations.jsonl "$OUT"/package-level.tsv || true
 
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && matrix.cell.kind != 'net'
         with:
           name: input-audit-${{ matrix.cell.name }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: /home/runner/audit/out/
