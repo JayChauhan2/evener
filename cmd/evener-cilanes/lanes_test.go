@@ -1,6 +1,7 @@
 package cilanes
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -37,7 +38,8 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 			t.Errorf("%s: no such job in ci.yml", l.id())
 			continue
 		}
-		if !strings.Contains(job.If, "outputs.skip") || !strings.Contains(job.If, "'"+l.job+"'") {
+		// Every change runs a whole-tree lane, so nothing names it to skip.
+		if !l.wholeTree && (!strings.Contains(job.If, "outputs.skip") || !strings.Contains(job.If, "'"+l.job+"'")) {
 			t.Errorf("%s: if %q does not read its own name from the skip output", l.id(), job.If)
 		}
 		if l.cell == "" {
@@ -72,6 +74,30 @@ func TestCatalogMatchesTheWorkflow(t *testing.T) {
 					t.Errorf("%s: matrix cell %v is not in the catalog", name, cell)
 				}
 			}
+		}
+	}
+}
+
+// Proofs are credited by the display name GitHub gives a job, so every lane
+// of the real workflow must have one the engine can work out, and no other
+// job may share it.
+func TestEveryLaneHasADisplayNameOfItsOwn(t *testing.T) {
+	data, err := os.ReadFile("../../" + workflowFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := readWorkflowJobs(memoryTree(map[string]string{workflowFile: string(data)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := (&analysis{jobs: jobs}).laneNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := slices.Collect(maps.Values(names))
+	for _, id := range allLaneIDs() {
+		if !slices.Contains(named, id) {
+			t.Errorf("%s has no display name", id)
 		}
 	}
 }

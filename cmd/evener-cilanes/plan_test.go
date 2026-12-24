@@ -106,7 +106,7 @@ var _, _ = os.ReadFile(filepath.Join("..", "mobile-native", "app.json"))
 		"scripts/gate/run.sh":                             "#!/bin/sh\n",
 		"make/testing.mk":                                 "test:\n",
 		"Makefile":                                        "include make/*.mk\n",
-		".github/workflows/ci.yml":                        "name: CI\n",
+		".github/workflows/ci.yml":                        fixtureWorkflow(),
 		".tool-versions":                                  "golang 1.27.0\n",
 		"go.sum":                                          "",
 		"cmd/evener-hub/frontend/scripts/guard/run.mjs":   "export {};\n",
@@ -114,9 +114,46 @@ var _, _ = os.ReadFile(filepath.Join("..", "mobile-native", "app.json"))
 	}
 }
 
-// writeFixture writes the files under a temporary root and returns the root
-// and the sorted file list, standing in for git ls-files.
-func writeFixture(t *testing.T, files map[string]string) (string, []string) {
+// fixtureWorkflow is a ci.yml with every job and matrix cell of the catalog,
+// each matrix job naming its cells the way ci.yml does.
+func fixtureWorkflow() string {
+	cells := map[string][]string{}
+	for _, l := range catalog {
+		cells[l.job] = append(cells[l.job], l.cell)
+	}
+	var out strings.Builder
+	out.WriteString("name: CI\njobs:\n")
+	for _, job := range slices.Sorted(maps.Keys(cells)) {
+		out.WriteString("  " + job + ":\n    runs-on: ubuntu-24.04\n")
+		if key, ok := matrixKeys[job]; ok {
+			out.WriteString("    name: " + job + " / ${{ matrix." + key + " }}\n")
+			out.WriteString("    strategy:\n      matrix:\n        " + key + ": [" + strings.Join(cells[job], ", ") + "]\n")
+		}
+	}
+	return out.String()
+}
+
+// memoryTree is a tree of the files, with their contents' digests for blob
+// ids.
+func memoryTree(files map[string]string) *tree {
+	entries, contents := map[string]treeFile{}, map[string][]byte{}
+	for name, content := range files {
+		blob := digest([]byte(content))
+		entries[name] = treeFile{mode: "100644", blob: blob}
+		contents[blob] = []byte(content)
+	}
+	return newTree("memory", entries, func(ids []string, each func(string, []byte) error) error {
+		for _, id := range ids {
+			if err := each(id, contents[id]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// writeFixture writes the files under a temporary root and returns the root.
+func writeFixture(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
 	for name, content := range files {
@@ -128,7 +165,7 @@ func writeFixture(t *testing.T, files map[string]string) (string, []string) {
 			t.Fatal(err)
 		}
 	}
-	return root, slices.Sorted(maps.Keys(files))
+	return root
 }
 
 func planFixture(t *testing.T, changed ...string) plan {
@@ -141,8 +178,7 @@ func planFixtureWith(t *testing.T, extra map[string]string, changed ...string) p
 	t.Helper()
 	files := fixtureFiles()
 	maps.Copy(files, extra)
-	root, tracked := writeFixture(t, files)
-	ws, err := loadWorkspace(root, tracked)
+	ws, err := loadWorkspace(memoryTree(files), newFactCache())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,13 +193,19 @@ func allLaneIDs() []string {
 	return ids
 }
 
-// requireRuns checks the plan runs exactly the lanes named and skips the rest.
+// requireRuns checks the plan runs exactly the lanes named and those that
+// read the whole repository, and skips the rest.
 func requireRuns(t *testing.T, p plan, want ...string) {
 	t.Helper()
 	var got []string
 	for _, id := range allLaneIDs() {
 		if p.runs(id) {
 			got = append(got, id)
+		}
+	}
+	for _, l := range catalog {
+		if l.wholeTree {
+			want = append(want, l.id())
 		}
 	}
 	slices.Sort(got)
@@ -175,8 +217,7 @@ func requireRuns(t *testing.T, p plan, want ...string) {
 
 func TestUnknownPathRunsEveryLane(t *testing.T) {
 	for _, changed := range []string{
-		"docs/developing-evener/testing.md",
-		"README.md",
+		"install.sh",
 		"cmd/evener-hub/testdata/fixture.txt",
 		"testing-budget.json",
 	} {
@@ -294,6 +335,21 @@ func TestPackageBuiltByATestRunsThatTestsLanes(t *testing.T) {
 		"hub-integration",
 		"web-browser",
 	}, goSourceLanes...)...)
+}
+
+// The web lanes build the commands they need and run none of their tests.
+func TestTestOnlyChangeToABuiltCommandRunsNoWebLane(t *testing.T) {
+	for _, changed := range []string{"cmd/evener/main_test.go", "cmd/evener-hub/hub_test.go", "cmd/evener-dev/bin/main_test.go"} {
+		t.Run(changed, func(t *testing.T) {
+			p := planFixture(t, changed)
+			if p.runs("web-unit") || p.runs("web-browser") {
+				t.Errorf("web lanes run: %v", p.why)
+			}
+		})
+	}
+	if p := planFixture(t, "cmd/evener/main.go"); !p.runs("web-browser") {
+		t.Error("web-browser does not run for the command it serves the hub from")
+	}
 }
 
 func TestRootModuleLeafRunsOnlyTheRootRestLanes(t *testing.T) {
@@ -419,6 +475,20 @@ import "os/exec"
 
 var list = exec.Command("git", "-C", "../..", "ls-files", "-z")
 `,
+		"walks the root after a benchmark": `package audit
+
+import (
+	"io/fs"
+	"os"
+	"testing"
+)
+
+func BenchmarkNothing(b *testing.B) {}
+
+func TestWalk(t *testing.T) {
+	_ = fs.WalkDir(os.DirFS("../.."), ".", nil)
+}
+`,
 		"names the root and walks another directory": `package audit
 
 import (
@@ -503,6 +573,18 @@ import (
 
 var _ = filepath.WalkDir("/tmp/fixture", func(string, fs.DirEntry, error) error { return nil })
 `,
+		"walks the repository in a benchmark, which no lane runs": `package audit
+
+import (
+	"io/fs"
+	"os"
+	"testing"
+)
+
+func BenchmarkWalk(b *testing.B) {
+	_ = fs.WalkDir(os.DirFS("../.."), ".", nil)
+}
+`,
 		"hands its code a climb as input": `package audit
 
 var hostile = []string{"..", "../..", "a/b"}
@@ -540,6 +622,85 @@ func TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			requireRuns(t, planFixtureWith(t, reader, "agent/leaf/leaf.go"), append(leafLanes, typeScriptLanes...)...)
 			requireRuns(t, planFixtureWith(t, reader, "agent/leaf/leaf_test.go"), leafLanes...)
+		})
+	}
+}
+
+// A glob names no file, so every Go file in the directory it searches, new
+// ones included, runs the TypeScript lanes.
+func TestGoFileATypeScriptGlobCoversRunsTheTypeScriptLanes(t *testing.T) {
+	p := planFixtureWith(t, map[string]string{
+		"appwire-client/typescript/src/leaf.test.ts": "import.meta.glob(\"../../../agent/leaf/*.go\");\n",
+		"agent/leaf/new.go":                          "package leaf\n",
+	}, "agent/leaf/new.go")
+	for _, id := range typeScriptLanes {
+		if !p.runs(id) {
+			t.Errorf("%s does not run", id)
+		}
+	}
+}
+
+// No lane compiles a document, a scenario card or the Swift apps, so a change
+// to one runs only the lanes that read every file, unless source names it. The
+// fixture's root test names README.md.
+func TestFileInAReadTreeRunsOnlyTheLanesThatNameIt(t *testing.T) {
+	rootLanes := []string{"fuzz", "tests-parts/root", "race-root-parts/rest"}
+	nonagentLanes := []string{"fuzz", "tests-parts/nonroot", "race-module-shards/nonagent"}
+	for name, tc := range map[string]struct {
+		source  map[string]string
+		changed string
+		want    []string
+	}{
+		"nothing names it":                  {nil, "docs/developing-evener/testing.md", nil},
+		"Swift source nothing names":        {nil, "ios/App/App.swift", nil},
+		"a root test names a root document": {nil, "README.md", rootLanes},
+		"a test names it": {
+			map[string]string{"llm/docs_test.go": "package llm\n\nconst guide = \"../docs/guide.md\"\n"},
+			"docs/guide.md", nonagentLanes,
+		},
+		"a test names a directory holding it": {
+			map[string]string{"llm/docs_test.go": "package llm\n\nconst dir = \"../docs/guides\"\n"},
+			"docs/guides/start.md", nonagentLanes,
+		},
+		"a test globs a directory holding it": {
+			map[string]string{"llm/docs_test.go": "package llm\n\nconst pages = \"../docs/*.md\"\n"},
+			"docs/guide.md", nonagentLanes,
+		},
+		"a test climbs to the root and joins the tree's name": {
+			map[string]string{"llm/docs_test.go": "package llm\n\nvar root, dir = \"..\", \"docs\"\n"},
+			"docs/guide.md", nonagentLanes,
+		},
+		"a test uses the tree's name as a word": {
+			map[string]string{"llm/docs_test.go": "package llm\n\nconst label = \"docs\"\n"},
+			"docs/guide.md", nil,
+		},
+		"TypeScript names it": {
+			map[string]string{"mobile-native/src/guide.test.ts": "readFileSync(`${root}/docs/guide.md`);\n"},
+			"docs/guide.md", typeScriptLanes,
+		},
+		"TypeScript joins the tree's name": {
+			map[string]string{"mobile-native/src/guide.test.ts": "read(path.join(dirname(here), \"docs\", name));\n"},
+			"docs/guide.md", typeScriptLanes,
+		},
+		"TypeScript that reads files breaks off at the tree": {
+			map[string]string{"mobile-native/src/guide.test.ts": "import fs from \"node:fs\";\nfs.readFileSync(`../docs/${name}`);\n"},
+			"docs/guide.md", typeScriptLanes,
+		},
+		"TypeScript globs a directory holding it": {
+			map[string]string{"mobile-native/src/guide.test.ts": "import { globSync } from \"glob\";\nglobSync(\"../docs/*.md\");\n"},
+			"docs/guide.md", typeScriptLanes,
+		},
+		"TypeScript shows a pattern": {
+			map[string]string{"mobile-native/src/guide.test.ts": "const shown = \"docs/**a.md**\";\n"},
+			"docs/guide.md", nil,
+		},
+		"TypeScript uses the tree's name as a word": {
+			map[string]string{"mobile-native/src/guide.test.ts": "const label = \"docs\", href = \"docs/\";\n"},
+			"docs/guide.md", nil,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireRuns(t, planFixtureWith(t, tc.source, tc.changed), tc.want...)
 		})
 	}
 }

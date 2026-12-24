@@ -27,7 +27,7 @@ func TestGitRunsIsolated(t *testing.T) {
 // returning the repository root.
 func commitFixture(t *testing.T) string {
 	t.Helper()
-	root, _ := writeFixture(t, fixtureFiles())
+	root := writeFixture(t, fixtureFiles())
 	gittest.Run(t, root, "init", "-q", "-b", "main")
 	gittest.Run(t, root, "add", "-A")
 	gittest.Run(t, root, "commit", "-q", "-m", "base")

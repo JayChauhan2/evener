@@ -5,9 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -30,34 +28,91 @@ type workspace struct {
 	// they list its tracked files, or walk from its root. No name says which
 	// files they read, so every change reaches them.
 	wholeTreeTesters map[string]bool
-	// goReadByTypeScript are the Go files TypeScript-tree code names, such
-	// as tests that read Go source to pin its constants.
-	goReadByTypeScript map[string]bool
+	// namedByTypeScript are the Go files, the files and directories of read
+	// trees, and the directories a glob for either searches, that
+	// TypeScript-tree code names, such as tests that read Go source to pin its
+	// constants.
+	namedByTypeScript map[string]bool
+	// linked are the paths the tree's symbolic links lead to, and its links
+	// and submodules themselves. A link gives its target a second path the
+	// other rules do not know, and a submodule's files are not in the tree.
+	linked map[string]bool
+
+	// builders index the packages by what their build names, and testers by
+	// what only their tests name.
+	builders, testers dependents
+	// lanesOf holds the answers lanesWhere has worked out.
+	lanesOf map[string][]bool
 }
 
 // goFileLiteral matches a quoted string naming a Go file, optionally as a
 // Vite ?raw import.
 var goFileLiteral = regexp.MustCompile("[\"'`]([^\"'`\\s]+\\.go)(?:\\?raw)?[\"'`]")
 
+// readTreeLiteral matches a quoted string that holds the path of a read tree
+// or ends in a document, whatever comes before that path: TypeScript builds
+// such paths from template strings and climbs of any depth.
+var readTreeLiteral = regexp.MustCompile("[\"'`](?:[^\"'`\\s]*?/)??((?:" + strings.Join(readTrees, "|") + ")/[^\"'`\\s?]*|[^\"'`\\s/]+\\.md)(?:\\?[a-z]+)?[\"'`]")
+
+// readTreeJoin matches a call that joins a read tree's bare name into a path.
+// Alone, a name such as "docs" is a common word.
+var readTreeJoin = regexp.MustCompile("(?:join|resolve|URL)\\((?:[^()]|\\([^()]*\\))*?[\"'`](" + strings.Join(readTrees, "|") + ")[\"'`]")
+
 var typeScriptSourceExts = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"}
 
-// readGoNamedByTypeScript records the Go files a TypeScript tree's source
-// names, resolved from the naming file's directory, from its tree (where
-// the tree's tests run), and from the repository root.
-func (ws *workspace) readGoNamedByTypeScript(root string, tracked []string) error {
-	for _, file := range tracked {
-		tree := typeScriptTreeOf(file)
-		if tree == "" || !slices.Contains(typeScriptSourceExts, path.Ext(file)) {
-			continue
+// readsFiles matches TypeScript source that can read a file it does not
+// import, and globsFiles source that can read those a pattern matches.
+var (
+	readsFiles = regexp.MustCompile("[\"'`](?:node:)?(?:fs|child_process|glob)(?:/promises)?[\"'`]|import\\.meta\\.glob")
+	globsFiles = regexp.MustCompile(`\bglob|ls-files`)
+)
+
+// typeScript finds the Go files and the read-tree paths TypeScript-tree
+// source names. A path that breaks off at the read tree itself ("docs/" or
+// `docs/${name}`) names all of it in source that reads files, and a glob
+// names the directory it searches in source that globs them.
+var typeScript = sourceLanguage{name: "ts", read: func(data []byte) (sourceFacts, error) {
+	var facts sourceFacts
+	reads := readsFiles.Match(data)
+	globs := reads && globsFiles.Match(data)
+	name := func(s string) {
+		if globs {
+			s = globDir(s)
 		}
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(file)))
-		if err != nil {
-			return err
+		facts.Names = append(facts.Names, s)
+	}
+	for _, literal := range []*regexp.Regexp{goFileLiteral, readTreeJoin} {
+		for _, m := range literal.FindAllSubmatch(data, -1) {
+			name(string(m[1]))
 		}
-		for _, m := range goFileLiteral.FindAllSubmatch(data, -1) {
-			for _, base := range []string{path.Dir(file), tree, "."} {
-				if named := path.Join(base, string(m[1])); !strings.HasPrefix(named, "../") {
-					ws.goReadByTypeScript[named] = true
+	}
+	for _, m := range readTreeLiteral.FindAllSubmatch(data, -1) {
+		named, _, _ := strings.Cut(string(m[1]), "${")
+		if reads || !slices.Contains(readTrees, path.Clean(named)) {
+			name(named)
+		}
+	}
+	return facts, nil
+}}
+
+// readNamedByTypeScript records what a TypeScript tree's source names,
+// resolved from the naming file's directory, from its tree (where the tree's
+// tests run), and from the repository root.
+func (ws *workspace) readNamedByTypeScript(t *tree, cache *factCache) error {
+	var sources []string
+	for _, file := range t.paths {
+		if typeScriptTreeOf(file) != "" && slices.Contains(typeScriptSourceExts, path.Ext(file)) {
+			sources = append(sources, file)
+		}
+	}
+	if err := cache.load(t, typeScript, sources); err != nil {
+		return err
+	}
+	for _, file := range sources {
+		for _, name := range cache.of(t, typeScript, file).Names {
+			for _, base := range []string{path.Dir(file), typeScriptTreeOf(file), "."} {
+				if named := path.Join(base, name); !strings.HasPrefix(named, "../") {
+					ws.namedByTypeScript[named] = true
 				}
 			}
 		}
@@ -69,9 +124,8 @@ func (ws *workspace) readGoNamedByTypeScript(root string, tracked []string) erro
 // splits them: what the package builds from, which its importers build from
 // too, and what only its own tests add.
 type goPackage struct {
-	dir   string
-	build dependencies
-	test  dependencies
+	dir         string
+	build, test dependencies
 }
 
 // dependencies are the package directories a set of Go files imports and
@@ -82,37 +136,38 @@ type dependencies struct {
 	paths map[string]bool
 	// trees are directories named with a trailing /..., which cover every
 	// package below them.
-	trees []string
-	// typeScriptNames are the paths that lie inside a TypeScript tree, the
-	// only ones the tree rule reads.
-	typeScriptNames []string
+	trees map[string]bool
 }
 
-func (d *dependencies) add(p string) {
-	if d.paths == nil {
-		d.paths = map[string]bool{}
+// dependents are package directories by a path, or by a /... tree, that they
+// depend on.
+type dependents struct{ byPath, byTree map[string][]string }
+
+func (d *dependents) add(dir string, on dependencies) {
+	for p := range on.paths {
+		d.byPath[p] = append(d.byPath[p], dir)
 	}
-	if !d.paths[p] && typeScriptTreeOf(p) != "" {
-		d.typeScriptNames = append(d.typeScriptNames, p)
+	for tree := range on.trees {
+		d.byTree[tree] = append(d.byTree[tree], dir)
 	}
-	d.paths[p] = true
 }
 
-// parsedFile is what one Go file contributes before import paths resolve.
-type parsedFile struct {
-	dir     string
-	test    bool
-	imports []string
-	names   []string
-	// walks reports a call that walks a directory tree.
-	walks bool
+// ofPackage are the packages that import the package in dir, or name it or a
+// /... tree holding it.
+func (d dependents) ofPackage(dir string) []string {
+	found := slices.Clone(d.byPath[dir])
+	for p := dir; ; p = path.Dir(p) {
+		found = append(found, d.byTree[p]...)
+		if p == "." {
+			return found
+		}
+	}
 }
 
 // loadWorkspace reads go.work, the go.mod of each module it uses, and every
-// tracked Go file that is a workspace package's own source. tracked lists
-// the repository's files relative to root, slash-separated.
-func loadWorkspace(root string, tracked []string) (*workspace, error) {
-	workData, err := os.ReadFile(filepath.Join(root, "go.work"))
+// Go file in the tree that is a workspace package's own source.
+func loadWorkspace(t *tree, cache *factCache) (*workspace, error) {
+	workData, err := t.readFile("go.work")
 	if err != nil {
 		return nil, err
 	}
@@ -121,18 +176,25 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		return nil, err
 	}
 	ws := &workspace{
-		foreignModuleDirs:  map[string]bool{},
-		packages:           map[string]*goPackage{},
-		wholeTreeTesters:   map[string]bool{},
-		goReadByTypeScript: map[string]bool{},
+		foreignModuleDirs: map[string]bool{},
+		packages:          map[string]*goPackage{},
+		wholeTreeTesters:  map[string]bool{},
+		namedByTypeScript: map[string]bool{},
+		linked:            map[string]bool{},
+		builders:          dependents{map[string][]string{}, map[string][]string{}},
+		testers:           dependents{map[string][]string{}, map[string][]string{}},
+		lanesOf:           map[string][]bool{},
 	}
-	if err := ws.readGoNamedByTypeScript(root, tracked); err != nil {
+	if err := ws.readLinks(t); err != nil {
+		return nil, err
+	}
+	if err := ws.readNamedByTypeScript(t, cache); err != nil {
 		return nil, err
 	}
 	modulePaths := map[string]string{}
 	for _, use := range work.Use {
-		dir := path.Clean(filepath.ToSlash(use.Path))
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(dir), "go.mod"))
+		dir := path.Clean(use.Path)
+		data, err := t.readFile(path.Join(dir, "go.mod"))
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +202,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		ws.moduleDirs = append(ws.moduleDirs, dir)
 	}
 	slices.SortFunc(ws.moduleDirs, func(a, b string) int { return len(b) - len(a) })
-	for _, file := range tracked {
+	for _, file := range t.paths {
 		if path.Base(file) == "go.mod" {
 			if dir := path.Dir(file); !slices.Contains(ws.moduleDirs, dir) {
 				ws.foreignModuleDirs[dir] = true
@@ -148,20 +210,19 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		}
 	}
 
-	var files []parsedFile
-	fset := token.NewFileSet()
-	for _, file := range tracked {
-		if _, ok := ws.packageSource(file); !ok {
+	var files []string
+	for _, file := range t.paths {
+		dir, ok := ws.packageSource(file)
+		if !ok {
 			continue
 		}
-		parsed, err := parseGoFile(fset, root, file)
-		if err != nil {
-			return nil, err
+		files = append(files, file)
+		if ws.packages[dir] == nil {
+			ws.packages[dir] = &goPackage{dir: dir}
 		}
-		files = append(files, parsed)
-		if ws.packages[parsed.dir] == nil {
-			ws.packages[parsed.dir] = &goPackage{dir: parsed.dir}
-		}
+	}
+	if err := cache.load(t, goLanguage, files); err != nil {
+		return nil, err
 	}
 
 	importDirs := map[string]string{}
@@ -174,39 +235,95 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		importDirs[importPath] = dir
 	}
 	for _, file := range files {
-		if readsWholeTree(file) {
-			ws.wholeTreeTesters[file.dir] = true
-		}
-		deps := &ws.packages[file.dir].build
-		if file.test {
-			deps = &ws.packages[file.dir].test
-		}
-		for _, imp := range file.imports {
-			if dir, ok := importDirs[imp]; ok {
-				deps.add(dir)
+		facts := cache.of(t, goLanguage, file)
+		pkg := ws.packages[path.Dir(file)]
+		deps := &pkg.build
+		if strings.HasSuffix(file, "_test.go") {
+			deps = &pkg.test
+			if readsWholeTree(pkg.dir, facts) {
+				ws.wholeTreeTesters[pkg.dir] = true
 			}
 		}
-		for _, name := range file.names {
-			if dir, ok := importDirs[name]; ok {
-				deps.add(dir)
+		deps.add(facts, pkg.dir, ws.moduleOf(pkg.dir), importDirs)
+	}
+	for _, dir := range slices.Sorted(maps.Keys(ws.packages)) {
+		ws.builders.add(dir, ws.packages[dir].build)
+		ws.testers.add(dir, ws.packages[dir].test)
+	}
+	return ws, nil
+}
+
+const (
+	linkMode      = "120000"
+	submoduleMode = "160000"
+)
+
+func (ws *workspace) readLinks(t *tree) error {
+	for _, file := range t.paths {
+		mode := t.files[file].mode
+		if mode != linkMode && mode != submoduleMode {
+			continue
+		}
+		ws.linked[file] = true
+		if mode == linkMode {
+			target, err := t.readFile(file)
+			if err != nil {
+				return err
+			}
+			ws.linked[path.Join(path.Dir(file), string(target))] = true
+		}
+	}
+	return nil
+}
+
+// isLinked reports whether a link leads to file or to a directory holding
+// it.
+func (ws *workspace) isLinked(file string) bool {
+	for p := file; ; p = path.Dir(p) {
+		if ws.linked[p] {
+			return true
+		}
+		if p == "." {
+			return false
+		}
+	}
+}
+
+// add resolves what one file of the package in dir imports and names.
+func (d *dependencies) add(facts sourceFacts, dir, moduleDir string, importDirs map[string]string) {
+	if d.paths == nil {
+		d.paths, d.trees = map[string]bool{}, map[string]bool{}
+	}
+	for _, imp := range facts.Imports {
+		if imported, ok := importDirs[imp]; ok {
+			d.paths[imported] = true
+		}
+	}
+	for _, name := range facts.Names {
+		if imported, ok := importDirs[name]; ok {
+			d.paths[imported] = true
+			continue
+		}
+		name = globDir(name)
+		for _, candidate := range pathCandidates(name, dir, moduleDir) {
+			if tree, ok := strings.CutSuffix(candidate, "/..."); ok {
+				d.trees[tree] = true
 				continue
 			}
-			for _, candidate := range pathCandidates(name, file.dir, ws.moduleOf(file.dir)) {
-				if tree, ok := strings.CutSuffix(candidate, "/..."); ok {
-					deps.trees = append(deps.trees, tree)
-					continue
-				}
-				deps.add(candidate)
-				// A named Go file stands for its package, except at the
-				// repository root, where "main.go" resolves from any
-				// package's literal and names the root package by accident.
-				if dir := path.Dir(candidate); strings.HasSuffix(candidate, ".go") && dir != "." {
-					deps.add(dir)
-				}
+			// A read tree's bare name is a common word, and means the
+			// directory only in a file that can get to the root it is in.
+			if candidate == path.Clean(strings.TrimPrefix(name, "/")) && slices.Contains(readTrees, candidate) && !namesRoot(dir, facts) {
+				continue
+			}
+			d.paths[candidate] = true
+			// A named Go file stands for its package, except at the
+			// repository root, where "main.go" resolves from any
+			// package's literal and names the root package by accident.
+			if parent := path.Dir(candidate); strings.HasSuffix(candidate, ".go") && parent != "." {
+				d.paths[parent] = true
 			}
 		}
 	}
-	return ws, nil
 }
 
 // moduleOf is the innermost workspace module holding dir, or "" when no
@@ -243,39 +360,56 @@ func (ws *workspace) packageSource(file string) (string, bool) {
 	return dir, true
 }
 
-// parseGoFile collects a file's imports and the paths it names: each
+// goLanguage collects a Go file's imports and the paths it names: each
 // string literal, the literal arguments of a Join call joined into one path
 // (filepath.Join(root, "cmd", "evener-hub", "frontend") names the frontend,
 // while its "frontend" alone names nothing), and each //go:embed pattern.
-func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
-	parsed := parsedFile{dir: path.Dir(file), test: strings.HasSuffix(file, "_test.go")}
-	f, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(file)), nil, parser.ParseComments|parser.SkipObjectResolution)
+var goLanguage = sourceLanguage{name: "go", read: readGo}
+
+func readGo(data []byte) (sourceFacts, error) {
+	var facts sourceFacts
+	f, err := parser.ParseFile(token.NewFileSet(), "", data, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
-		return parsed, err
+		return facts, err
+	}
+	name := func(s string) {
+		facts.ListsFiles = facts.ListsFiles || s == "ls-files"
+		facts.AsksTopLevel = facts.AsksTopLevel || strings.Contains(s, "--show-toplevel")
+		if couldNamePath(s) {
+			facts.Names = append(facts.Names, s)
+		}
 	}
 	for _, spec := range f.Imports {
 		if imp, err := strconv.Unquote(spec.Path.Value); err == nil {
-			parsed.imports = append(parsed.imports, imp)
+			facts.Imports = append(facts.Imports, imp)
 		}
 	}
 	joined := map[*ast.BasicLit]bool{}
+	// No lane runs a benchmark, so what one walks is read by none.
+	var benchmarkEnd token.Pos
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.ImportSpec:
 			return false
+		case *ast.FuncDecl:
+			if strings.HasPrefix(n.Name.Name, "Benchmark") {
+				benchmarkEnd = n.End()
+			}
 		case *ast.CallExpr:
 			if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
 				switch sel.Sel.Name {
 				case "Join":
-					parsed.names = append(parsed.names, joinedLiteralRuns(n.Args, joined)...)
+					for _, run := range joinedLiteralRuns(n.Args, joined) {
+						name(run)
+					}
 				case "Walk", "WalkDir":
-					parsed.walks = true
+					facts.Walks = facts.Walks || n.Pos() >= benchmarkEnd
 				}
 			}
 		case *ast.BasicLit:
 			if n.Kind == token.STRING && !joined[n] {
 				if s, err := strconv.Unquote(n.Value); err == nil {
-					parsed.names = append(parsed.names, s)
+					name(s)
 				}
 			}
 		}
@@ -285,12 +419,14 @@ func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 		for _, comment := range group.List {
 			if patterns, ok := strings.CutPrefix(comment.Text, "//go:embed "); ok {
 				for pattern := range strings.FieldsSeq(patterns) {
-					parsed.names = append(parsed.names, embedDir(pattern))
+					name(embedDir(pattern))
 				}
 			}
 		}
 	}
-	return parsed, nil
+	slices.Sort(facts.Names)
+	facts.Names = slices.Compact(facts.Names)
+	return facts, nil
 }
 
 // joinedLiteralRuns joins each run of consecutive string literal arguments
@@ -335,6 +471,17 @@ func embedDir(pattern string) string {
 	return pattern
 }
 
+// globDir is the directory a glob pattern searches, or name itself when it is
+// not a pattern in a named directory.
+func globDir(name string) string {
+	if i := strings.IndexAny(name, "*?["); i >= 0 {
+		if slash := strings.LastIndex(name[:i], "/"); slash > 0 {
+			return name[:slash]
+		}
+	}
+	return name
+}
+
 // readsWholeTree reports whether a test file may read the whole repository:
 // it names the repository root and lists or walks a directory. Naming the
 // root alone says only where the paths the test names start, and those names
@@ -348,30 +495,29 @@ func embedDir(pattern string) string {
 // walks it from a helper in another is not seen. A merge group runs every
 // lane, so such a miss can bounce a pull request in the merge queue but
 // cannot reach main.
-func readsWholeTree(file parsedFile) bool {
-	if !file.test || !namesRoot(file) {
-		return false
-	}
-	return file.walks || slices.Contains(file.names, "ls-files")
+func readsWholeTree(dir string, facts sourceFacts) bool {
+	return (facts.Walks || facts.ListsFiles) && namesRoot(dir, facts)
 }
 
 // namesRoot reports whether a file can name the repository root: it is in
 // the root package, where go test runs at the root; it names a chain of ".."
 // that climbs from its package directory to the root; or it asks git for the
 // top level of the checkout.
-func namesRoot(file parsedFile) bool {
-	if file.dir == "." {
+func namesRoot(dir string, facts sourceFacts) bool {
+	if dir == "." || facts.AsksTopLevel {
 		return true
 	}
-	return slices.ContainsFunc(file.names, func(s string) bool {
-		if strings.Contains(s, "--show-toplevel") {
-			return true
-		}
+	return slices.ContainsFunc(facts.Names, func(s string) bool {
 		if strings.Trim(strings.ReplaceAll(s, "..", ""), "/") != "" {
 			return false
 		}
-		return path.Join(file.dir, s) == "."
+		return path.Join(dir, s) == "."
 	})
+}
+
+// couldNamePath reports whether a string could name a repository path.
+func couldNamePath(s string) bool {
+	return strings.TrimPrefix(s, "/") != "" && !strings.ContainsAny(s, " \t\n\x00")
 }
 
 // pathCandidates are the repository paths a string could name when a
@@ -383,9 +529,6 @@ func namesRoot(file parsedFile) bool {
 // something else, so a candidate that resolves to the root is dropped.
 func pathCandidates(s, pkgDir, moduleDir string) []string {
 	s = strings.TrimPrefix(s, "/")
-	if s == "" || strings.ContainsAny(s, " \t\n\x00") {
-		return nil
-	}
 	var out []string
 	for _, base := range []string{".", moduleDir, pkgDir} {
 		candidate := path.Join(base, s)
@@ -397,84 +540,30 @@ func pathCandidates(s, pkgDir, moduleDir string) []string {
 	return out
 }
 
-// affected returns every package whose tests a change reaches, mapped to a
-// changed path that reaches it. buildSeeds are packages whose build changed;
-// a changed build reaches every package that depends on it, through imports
-// and named paths. testSeeds are packages whose tests alone changed. A
-// package's tests are reached when its build is, when they change, or when
-// they depend on a reached package's build.
-func (ws *workspace) affected(buildSeeds, testSeeds map[string]string) map[string]string {
-	builders := map[string][]string{}
-	var treeBuilders []*goPackage
-	for _, pkg := range ws.packages {
-		for p := range pkg.build.paths {
-			builders[p] = append(builders[p], pkg.dir)
-		}
-		if len(pkg.build.trees) > 0 {
-			treeBuilders = append(treeBuilders, pkg)
+// affected returns the packages whose build a change reaches, and those
+// whose tests it reaches. buildSeeds are packages whose build changed; a
+// changed build reaches every package that depends on it, through imports and
+// named paths. testSeeds are packages whose tests alone changed. A package's
+// tests are reached when its build is, when they change, or when they depend
+// on a reached package's build.
+func (ws *workspace) affected(buildSeeds, testSeeds []string) (built, tested map[string]bool) {
+	built = map[string]bool{}
+	for queue := slices.Clone(buildSeeds); len(queue) > 0; queue = queue[1:] {
+		if dir := queue[0]; !built[dir] {
+			built[dir] = true
+			queue = append(queue, ws.builders.ofPackage(dir)...)
 		}
 	}
-	built := maps.Clone(buildSeeds)
-	queue := slices.Sorted(maps.Keys(buildSeeds))
-	for len(queue) > 0 {
-		dir := queue[0]
-		queue = queue[1:]
-		next := slices.Clone(builders[dir])
-		for _, pkg := range treeBuilders {
-			if pkg.build.coversTree(dir) {
-				next = append(next, pkg.dir)
-			}
-		}
-		slices.Sort(next)
-		for _, d := range next {
-			if _, ok := built[d]; !ok {
-				built[d] = built[dir]
-				queue = append(queue, d)
-			}
+	tested = maps.Clone(built)
+	for _, dir := range testSeeds {
+		tested[dir] = true
+	}
+	for dir := range built {
+		for _, tester := range ws.testers.ofPackage(dir) {
+			tested[tester] = true
 		}
 	}
-
-	tested := maps.Clone(built)
-	for dir, why := range testSeeds {
-		setIfAbsent(tested, dir, why)
-	}
-	builtDirs := slices.Sorted(maps.Keys(built))
-	for _, pkg := range ws.packages {
-		if _, ok := tested[pkg.dir]; ok {
-			continue
-		}
-		for _, dir := range builtDirs {
-			if pkg.test.paths[dir] || pkg.test.coversTree(dir) {
-				tested[pkg.dir] = built[dir]
-				break
-			}
-		}
-	}
-	return tested
-}
-
-// coversTree reports whether a /... name covers the package in dir.
-func (d dependencies) coversTree(dir string) bool {
-	return slices.ContainsFunc(d.trees, func(tree string) bool { return atOrUnder(dir, tree) })
-}
-
-// readersOf are the packages whose build, and those whose tests alone, name
-// a TypeScript tree's file or a directory inside the tree holding it. A name
-// above the tree (the repository root, "cmd") is not counted: those are
-// walks whose reach a name cannot show.
-func (ws *workspace) readersOf(file string) (build, test []string) {
-	reads := func(d dependencies) bool {
-		return slices.ContainsFunc(d.typeScriptNames, func(name string) bool { return atOrUnder(file, name) })
-	}
-	for _, pkg := range ws.packages {
-		switch {
-		case reads(pkg.build):
-			build = append(build, pkg.dir)
-		case reads(pkg.test):
-			test = append(test, pkg.dir)
-		}
-	}
-	return build, test
+	return built, tested
 }
 
 // atOrUnder reports whether p is dir or inside it.
