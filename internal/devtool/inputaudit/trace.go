@@ -132,6 +132,10 @@ type reducer struct {
 	pending map[int]string
 	first   *process
 	root    int
+	// running are the threads the trace has shown and not seen exit. A clone
+	// can return after its child's exit, and in a container it returns an id
+	// the trace does not use, so procs holds threads that are not there.
+	running map[int]bool
 	ended   func()
 }
 
@@ -144,7 +148,7 @@ func parseTrace(r io.Reader, dir string, ended func()) (*trace, error) {
 			Programs: map[string]bool{}, Network: map[string]bool{}, Left: map[string]bool{}, Unplaced: map[string]bool{},
 		},
 		procs: map[int]*process{}, pending: map[int]string{},
-		first: &process{cwd: dir}, ended: ended,
+		first: &process{cwd: dir}, running: map[int]bool{}, ended: ended,
 	}
 	in := bufio.NewReaderSize(r, 1<<16)
 	for {
@@ -153,8 +157,8 @@ func parseTrace(r io.Reader, dir string, ended func()) (*trace, error) {
 			s.line(strings.TrimSuffix(line, "\n"))
 		}
 		if errors.Is(err, io.EOF) {
-			for _, p := range s.procs {
-				s.Left[p.program] = true
+			for pid := range s.running {
+				s.Left[s.process(pid).program] = true
 			}
 			return s.trace, nil
 		}
@@ -187,12 +191,15 @@ func (s *reducer) line(line string) {
 	case strings.HasPrefix(rest, "+++ "):
 		delete(s.procs, pid)
 		delete(s.pending, pid)
+		delete(s.running, pid)
 		if pid == s.root && s.Exit == "" {
 			s.Exit = strings.Trim(rest, "+ ")
 			s.ended()
 		}
 		return
-	case strings.HasSuffix(rest, unfinished):
+	}
+	s.running[pid] = true
+	if strings.HasSuffix(rest, unfinished) {
 		s.process(pid)
 		s.pending[pid] = strings.TrimSuffix(rest, unfinished)
 		return
@@ -201,6 +208,7 @@ func (s *reducer) line(line string) {
 		// A thread that executes a program takes its process's id.
 		leader, _ := strconv.Atoi(rest[m[2]:m[3]])
 		s.procs[leader] = s.process(pid)
+		delete(s.running, pid)
 		s.pending[leader] = rest[:m[0]]
 		return
 	}
