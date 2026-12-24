@@ -53,8 +53,9 @@ and simulator lanes compiled. Every other run starts from the newest of those
 builds and compiles what differs, then runs all of its lane's checks
 ([Saved iPhone Builds](../../developing-evener/testing.md#saved-iphone-builds)).
 Each lane prints how long its compile took apart from how long its tests took.
-The simulator starts only after the build: the
-two at once take longer on a runner with three cores than one after the other.
+The simulator starts only after the build, and `xcodebuild` starts it: a new
+simulator keeps all three cores of the runner busy for many minutes, and
+whatever launches beside it waits.
 
 The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)
 runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC. Pushes,
