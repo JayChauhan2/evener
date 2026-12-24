@@ -1,6 +1,9 @@
 package cilanes
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Declared answers, for one checkout, which lanes a change to one file runs.
 // The input audit (internal/devtool/inputaudit) holds it against the files
@@ -22,6 +25,16 @@ func LoadDeclared(repo string) (*Declared, error) {
 		return nil, err
 	}
 	return &Declared{ws: ws, plans: map[string]plan{}}, nil
+}
+
+// HasLane reports whether the planner knows a lane by that name.
+func (d *Declared) HasLane(name string) bool {
+	return slices.ContainsFunc(catalog, func(l lane) bool { return l.id() == name })
+}
+
+// Skips reports whether a change to file alone would skip the lane.
+func (d *Declared) Skips(lane, file string) bool {
+	return !d.plan(file).runs(lane)
 }
 
 // SkippedLanes are the lanes that run the tests of the package in pkgDir and

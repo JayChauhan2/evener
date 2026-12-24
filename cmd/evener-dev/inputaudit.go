@@ -18,17 +18,28 @@ import (
 )
 
 const inputAuditUsage = `usage: evener-dev dev input-audit [flags] PACKAGE_PATTERN...
+       evener-dev dev input-audit [flags] -lane LANE COMMAND [ARG...]
+       evener-dev dev input-audit [flags] -from FILE
 
-Runs each package's gate tests under strace and compares every repository file
-they touch, and every file their binary is built from, with the changes
-cmd/evener-cilanes ties to the package. Exits 1, naming the file and the test,
-when a change to a file a test depends on would skip a CI lane that runs the
-test. Exits 2 when a package could not be observed. Linux only.
+Runs each package's gate tests, or the command a CI lane runs, under strace and
+compares every repository file they touch, and every file a test binary is built
+from, with the changes cmd/evener-cilanes ties to them. Exits 1, naming the file
+and the test, when a change to a file one of them depends on would skip a CI
+lane that runs it. Exits 2 when a run could not be observed in full. Linux only.
 
 `
 
 func inputAuditMain(args []string) int {
 	return runInputAudit(args, os.Stdout, os.Stderr)
+}
+
+// inputAudit prints findings as they come and counts what decides the exit code.
+type inputAudit struct {
+	auditor        *inputaudit.Auditor
+	stdout, stderr io.Writer
+	// record takes every observation as a line of JSON.
+	record                 io.Writer
+	undeclared, unobserved int
 }
 
 func runInputAudit(args []string, stdout, stderr io.Writer) int {
@@ -38,7 +49,16 @@ func runInputAudit(args []string, stdout, stderr io.Writer) int {
 	selected := inputaudit.GateTests()
 	flags.StringVar(&selected.Run, "run", selected.Run, "run the tests matching this pattern")
 	flags.StringVar(&selected.Skip, "skip", selected.Skip, "leave out the tests matching this pattern")
+	flags.Func("part", "run part K of N of each package's tests, as in 2/8", func(value string) error {
+		_, err := fmt.Sscanf(value, "%d/%d", &selected.Part, &selected.Parts)
+		if err == nil && (selected.Part < 1 || selected.Part > selected.Parts) {
+			err = errors.New("want K/N with K from 1 to N")
+		}
+		return err
+	})
 	each := flags.Bool("each-test", false, "run every top-level test in its own process, for one observation per test")
+	lane := flags.String("lane", "", "observe the command that follows as this CI lane's")
+	from := flags.String("from", "", "judge the observations in this file, which -json wrote, instead of running anything")
 	observations := flags.String("json", "", "write every observation to this file, one JSON object a line")
 	flags.Usage = func() {
 		_, _ = fmt.Fprint(stderr, inputAuditUsage)
@@ -47,7 +67,7 @@ func runInputAudit(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() == 0 {
+	if (flags.NArg() == 0) != (*from != "") {
 		flags.Usage()
 		return 2
 	}
@@ -55,14 +75,14 @@ func runInputAudit(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "input-audit: %v\n", err)
 		return 2
 	}
-	record := io.Discard
+	audit := &inputAudit{stdout: stdout, stderr: stderr, record: io.Discard}
 	if *observations != "" {
 		f, err := os.Create(*observations)
 		if err != nil {
 			return fail(err)
 		}
 		defer func() { _ = f.Close() }()
-		record = f
+		audit.record = f
 	}
 	dir, err := scratch.Acquire("evener-input-audit", stderr)
 	if err != nil {
@@ -70,59 +90,100 @@ func runInputAudit(args []string, stdout, stderr io.Writer) int {
 	}
 	defer dir.Release()
 	ctx := context.Background()
-	auditor, err := inputaudit.New(ctx, *repo, dir.Path())
-	if err != nil {
+	if audit.auditor, err = inputaudit.New(ctx, *repo, dir.Path()); err != nil {
 		return fail(err)
 	}
-	packages, err := auditor.Packages(ctx, flags.Args())
-	if err != nil {
-		return fail(err)
-	}
-	undeclared, unobserved := 0, 0
-	var writeErr error
-	for _, pkg := range packages {
-		err := auditor.Audit(ctx, pkg, selected, *each, func(o *inputaudit.Observation, found []inputaudit.Finding) {
-			if o != nil {
-				writeErr = errors.Join(writeErr, json.NewEncoder(record).Encode(o))
-				reportObservation(stdout, o)
-			}
-			for _, f := range found {
-				undeclared++
-				_, _ = fmt.Fprintf(stdout, "UNDECLARED %s\n  touched by %s %s (%s)\n  a change to it skips %s\n",
-					f.File, f.Package, f.Test, f.How, strings.Join(f.SkippedLanes, ", "))
-			}
-		})
-		if err != nil {
-			unobserved++
-			_ = fail(fmt.Errorf("%s: %w", pkg, err))
-		}
-	}
-	if writeErr != nil {
-		return fail(writeErr)
-	}
-	_, _ = fmt.Fprintf(stdout, "%d packages, %d undeclared inputs, %d packages not observed\n", len(packages), undeclared, unobserved)
 	switch {
-	case unobserved > 0:
+	case *from != "":
+		err = audit.recorded(*from)
+	case *lane != "":
+		o, found, laneErr := audit.auditor.AuditLane(ctx, *lane, flags.Args(), stderr)
+		err = audit.observed(o, found)
+		audit.incomplete(*lane, laneErr)
+	default:
+		err = audit.packages(ctx, flags.Args(), selected, *each)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	_, _ = fmt.Fprintf(stdout, "%d undeclared inputs, %d runs not observed in full\n", audit.undeclared, audit.unobserved)
+	switch {
+	case audit.unobserved > 0:
 		return 2
-	case undeclared > 0:
+	case audit.undeclared > 0:
 		return 1
 	}
 	return 0
 }
 
-// reportObservation prints one line for a run, and names the tests whose
-// inputs it could not show in full.
-func reportObservation(w io.Writer, o *inputaudit.Observation) {
-	name := o.Package
-	if o.Test != "" {
-		name += " " + o.Test
+func (a *inputAudit) packages(ctx context.Context, patterns []string, selected inputaudit.Selection, each bool) error {
+	packages, err := a.auditor.Packages(ctx, patterns)
+	if err != nil {
+		return err
 	}
-	_, _ = fmt.Fprintf(w, "%s: %d tests in %.1fs, %d repository paths, %d git paths, %d programs, %d network peers\n",
-		name, o.Ran, o.Seconds, len(o.Repo), len(o.Git), len(o.Programs), len(o.Network))
+	var writeErr error
+	for _, pkg := range packages {
+		err := a.auditor.Audit(ctx, pkg, selected, each, func(o *inputaudit.Observation, found []inputaudit.Finding) {
+			writeErr = errors.Join(writeErr, a.observed(o, found))
+		})
+		a.incomplete(pkg, err)
+	}
+	return writeErr
+}
+
+func (a *inputAudit) recorded(file string) error {
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	for in := json.NewDecoder(f); ; {
+		o := &inputaudit.Observation{}
+		if err := in.Decode(o); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		found, incomplete := a.auditor.Judge(o)
+		if err := a.observed(o, found); err != nil {
+			return err
+		}
+		a.incomplete(observationName(o), incomplete)
+	}
+}
+
+// observed records and prints one run, which is nil for what a test binary is
+// built from, and the findings in it.
+func (a *inputAudit) observed(o *inputaudit.Observation, found []inputaudit.Finding) error {
+	for _, f := range found {
+		a.undeclared++
+		_, _ = fmt.Fprintf(a.stdout, "UNDECLARED %s\n  touched by %s (%s)\n  a change to it skips %s\n",
+			f.File, strings.TrimSpace(f.Package+" "+f.Test), f.How, strings.Join(f.SkippedLanes, ", "))
+	}
+	if o == nil {
+		return nil
+	}
+	_, _ = fmt.Fprintf(a.stdout, "%s: %d tests in %.1fs, %d repository paths, %d git paths, %d programs, %d network peers\n",
+		observationName(o), o.Ran, o.Seconds, len(o.Repo), len(o.Git), len(o.Programs), len(o.Network))
 	for _, test := range o.Skipped {
-		_, _ = fmt.Fprintf(w, "  unobserved, skipped: %s\n", test)
+		_, _ = fmt.Fprintf(a.stdout, "  unobserved, skipped: %s\n", test)
 	}
 	for _, test := range o.Failed {
-		_, _ = fmt.Fprintf(w, "  observed in part, failed: %s\n", test)
+		_, _ = fmt.Fprintf(a.stdout, "  observed in part, failed: %s\n", test)
 	}
+	return json.NewEncoder(a.record).Encode(o)
+}
+
+func (a *inputAudit) incomplete(name string, err error) {
+	if err != nil {
+		a.unobserved++
+		_, _ = fmt.Fprintf(a.stderr, "input-audit: %s: %v\n", name, err)
+	}
+}
+
+func observationName(o *inputaudit.Observation) string {
+	if o.Lane != "" {
+		return o.Lane
+	}
+	return strings.TrimSpace(o.Package + " " + o.Test)
 }

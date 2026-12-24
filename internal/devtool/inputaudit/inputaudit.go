@@ -43,8 +43,11 @@ type Auditor struct {
 }
 
 // Selection picks a package's tests by the regular expressions go test's -run
-// and -skip take.
-type Selection struct{ Run, Skip string }
+// and -skip take, and of those the Part-th of Parts when Parts is set.
+type Selection struct {
+	Run, Skip   string
+	Part, Parts int
+}
 
 // GateTests is what the CI lanes run between them: the gate's surface and the
 // hub integration tests, which one lane runs apart from it.
@@ -52,19 +55,24 @@ func GateTests() Selection {
 	return Selection{Run: gatesurface.TestRun, Skip: gatesurface.FuzzTestSkip}
 }
 
-// Observation is what one run of a package's test binary touched. The maps
+// Observation is what one run of a package's test binary, or of a lane's
+// command, touched. The maps
 // from path hold how it was touched and by which program: "r" its contents
 // were read, "l" its entries were listed, "s" its existence or metadata was
 // asked for, "a" it was looked for and absent, "w" the run wrote it.
 type Observation struct {
-	Package string `json:"package"`
+	// Lane is set, and Package empty, when a lane's command ran.
+	Lane    string `json:"lane,omitempty"`
+	Package string `json:"package,omitempty"`
 	// Test is set when the process ran that test alone.
 	Test       string  `json:"test,omitempty"`
 	Seconds    float64 `json:"seconds"`
 	CPUSeconds float64 `json:"cpu_seconds"`
 	// Failure is how the process ended, when not cleanly.
 	Failure string `json:"failure,omitempty"`
-	Ran     int    `json:"ran"`
+	// Output is the end of what a test process that failed printed.
+	Output string `json:"output,omitempty"`
+	Ran    int    `json:"ran"`
 	// Failed and Skipped name the tests that did; what a skipped test would
 	// have read is unobserved.
 	Failed  []string `json:"failed,omitempty"`
@@ -167,6 +175,16 @@ func (a *Auditor) Audit(ctx context.Context, dir string, selected Selection, eac
 		return err
 	}
 	defer func() { _ = os.Remove(b.path) }()
+	if selected.Parts > 0 {
+		tests, err := b.tests(ctx, selected)
+		if err != nil {
+			return err
+		}
+		if len(tests) == 0 {
+			return nil
+		}
+		selected = Selection{Run: anyOf(tests), Skip: selected.Skip}
+	}
 	if !each {
 		o, err := b.observe(ctx, "", selected)
 		if err != nil {
@@ -193,6 +211,41 @@ func (a *Auditor) Audit(ctx context.Context, dir string, selected Selection, eac
 	return failures
 }
 
+// AuditLane observes the command a CI lane runs, in the caller's environment
+// and from the repository root, with its output going to output.
+func (a *Auditor) AuditLane(ctx context.Context, lane string, command []string, output io.Writer) (*Observation, []Finding, error) {
+	if !a.declared.HasLane(lane) {
+		return nil, nil, fmt.Errorf("no lane is named %s", lane)
+	}
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = a.root, output, output
+	o := &Observation{Lane: lane}
+	if err := a.trace(cmd, o, a.scratch); err != nil {
+		return nil, nil, err
+	}
+	found, err := a.Judge(o)
+	return o, found, err
+}
+
+// trace runs cmd and records in o what it touched and how it ended.
+func (a *Auditor) trace(cmd *exec.Cmd, o *Observation, home string) error {
+	started := time.Now()
+	seen, err := runTraced(cmd)
+	o.Seconds = time.Since(started).Seconds()
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return err
+	}
+	if exit != nil {
+		o.Failure = exit.Error()
+	}
+	if state := cmd.ProcessState; state != nil {
+		o.CPUSeconds = (state.UserTime() + state.SystemTime()).Seconds()
+	}
+	a.place(o, seen, home)
+	return nil
+}
+
 // incomplete is an error when the process did not end cleanly: a test that
 // fails stops short of what it would have read next, and one that panics takes
 // the tests after it along. A skipped test is named in the observation instead,
@@ -201,7 +254,7 @@ func (o *Observation) incomplete() error {
 	if o.Failure == "" {
 		return nil
 	}
-	return fmt.Errorf("not observed in full: %s %s", o.Failure, strings.Join(o.Failed, " "))
+	return fmt.Errorf("not observed in full: %s %s\n%s", o.Failure, strings.Join(o.Failed, " "), o.Output)
 }
 
 // binary is one package's built test binary.
@@ -250,6 +303,13 @@ func (b *binary) tests(ctx context.Context, selected Selection) ([]string, error
 		name := strings.TrimSpace(line)
 		if topLevelTest.MatchString(name) && (selected.Skip == "" || !skip.MatchString(name)) {
 			tests = append(tests, name)
+		}
+	}
+	if selected.Parts > 0 {
+		all := tests
+		tests = nil
+		for i := selected.Part - 1; i < len(all); i += selected.Parts {
+			tests = append(tests, all[i])
 		}
 	}
 	return tests, nil
@@ -325,19 +385,11 @@ func (b *binary) observe(ctx context.Context, test string, selected Selection) (
 	cmd := exec.CommandContext(ctx, b.path, args...)
 	cmd.Dir, cmd.Env = filepath.Join(a.root, filepath.FromSlash(b.dir)), env
 	cmd.Stdout, cmd.Stderr = out, out
-	started := time.Now()
-	seen, err := runTraced(cmd)
+	o := &Observation{Package: b.dir, Test: test}
+	err = a.trace(cmd, o, home)
 	_ = out.Close()
-	o := &Observation{Package: b.dir, Test: test, Seconds: time.Since(started).Seconds()}
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	if err != nil {
 		return nil, err
-	}
-	if exit != nil {
-		o.Failure = exit.Error()
-	}
-	if state := cmd.ProcessState; state != nil {
-		o.CPUSeconds = (state.UserTime() + state.SystemTime()).Seconds()
 	}
 	if err := o.readResults(outLog); err != nil {
 		return nil, err
@@ -345,7 +397,6 @@ func (b *binary) observe(ctx context.Context, test string, selected Selection) (
 	if err := o.readEnv(testLog); err != nil {
 		return nil, err
 	}
-	a.place(o, seen, home)
 	return o, nil
 }
 
@@ -368,7 +419,17 @@ func eachLine(file string, do func(string)) error {
 	}
 }
 
+// maxOutput bounds the end of a failed run's output that its observation keeps.
+const maxOutput = 8 << 10
+
 func (o *Observation) readResults(file string) error {
+	if o.Failure != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		o.Output = strings.ToValidUTF8(string(data[max(0, len(data)-maxOutput):]), "?")
+	}
 	return eachLine(file, func(line string) {
 		if ranTest.MatchString(line) {
 			o.Ran++

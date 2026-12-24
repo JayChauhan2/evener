@@ -105,6 +105,27 @@ func TestTraceFollowsAProgramExecutedFromAThread(t *testing.T) {
 	}
 }
 
+// The go command stamps a build with whether git finds the tree clean, and git
+// asks about every tracked file to say. What a test has git look at counts.
+func TestTraceLeavesOutTheTreeComparisonOfABuildStamp(t *testing.T) {
+	seen := parse(t,
+		`10 execve("/bin/pkg.test", ["pkg.test"], 0x7ff /* 9 vars */) = 0`,
+		`10 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 11`,
+		`11 execve("/go/bin/go", ["go", "build"], 0x7ff /* 9 vars */) = 0`,
+		`11 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 12`,
+		`12 execve("/usr/bin/git", ["git", "status"], 0x7ff /* 9 vars */) = 0`,
+		`12 newfstatat(AT_FDCWD</repo/pkg>, "/repo/stamped", {st_mode=S_IFREG|0644, st_size=0, ...}, 0) = 0`,
+		`12 openat(AT_FDCWD</repo/pkg>, "/repo/.git/HEAD", O_RDONLY) = 3</repo/.git/HEAD>`,
+		`10 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 13`,
+		`13 execve("/usr/bin/git", ["git", "status"], 0x7ff /* 9 vars */) = 0`,
+		`13 newfstatat(AT_FDCWD</repo/pkg>, "/repo/asked", {st_mode=S_IFREG|0644, st_size=0, ...}, 0) = 0`,
+	)
+	wantPaths(t, seen, map[string]touchKind{
+		"/bin/pkg.test": didRead, "/go/bin/go": didRead, "/usr/bin/git": didRead,
+		"/repo/.git/HEAD": didRead, "/repo/asked": didStat,
+	})
+}
+
 func TestTraceReportsPeersOutsideLoopback(t *testing.T) {
 	seen := parse(t,
 		`10 connect(3<socket:[1]>, {sa_family=AF_INET, sin_port=htons(8080), sin_addr=inet_addr("127.0.0.1")}, 16) = 0`,

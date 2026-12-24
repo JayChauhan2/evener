@@ -1156,7 +1156,15 @@ in the test (a `Join` of literals is enough), not by widening the classifier.
   addresses reached, and variables the test process read. A trace shows
   neither the clock nor a variable a child process read.
 - `AUDIT_ARGS="-each-test"` runs each top-level test in its own process, which
-  gives per-test inputs.
+  gives per-test inputs. `-part K/N` splits a package's tests across runners.
+- `evener-dev dev input-audit -lane web-unit make test-web` holds everything a
+  lane's own command touches against that lane, for the lanes that run no Go
+  tests and for the scripts around those that do.
+- `evener-dev dev input-audit -from FILE` judges a kept trace again after a
+  change to the classifier, without running anything. Use the tree it was
+  recorded in.
+- A build asks git whether the tree is clean, which touches every tracked file.
+  CI's tree always is, so the audit leaves that comparison out.
 
 ## CI Caches
 

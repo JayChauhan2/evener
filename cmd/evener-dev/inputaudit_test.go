@@ -66,13 +66,17 @@ func TestInputAuditExitTellsAnUndeclaredInputFromAnUnobservedPackage(t *testing.
 			gittest.Run(t, root, "init", "-q")
 			gittest.Run(t, root, "add", "-A")
 			gittest.Run(t, root, "commit", "-q", "-m", "toy")
-			var stdout, stderr strings.Builder
-			if code := runInputAudit([]string{"-repo", root, "./llm"}, &stdout, &stderr); code != tc.code {
-				t.Fatalf("exit = %d, want %d\n%s%s", code, tc.code, stdout.String(), stderr.String())
-			}
-			for _, name := range tc.names {
-				if !strings.Contains(stdout.String(), name) {
-					t.Errorf("%s is not named in\n%s", name, stdout.String())
+			recorded := filepath.Join(testfs.CanonicalTempDir(t), "observations")
+			// A recorded run is judged as the run itself was.
+			for _, args := range [][]string{{"-json", recorded, "-each-test", "./llm"}, {"-from", recorded}} {
+				var stdout, stderr strings.Builder
+				if code := runInputAudit(append([]string{"-repo", root}, args...), &stdout, &stderr); code != tc.code {
+					t.Fatalf("%q: exit = %d, want %d\n%s%s", args, code, tc.code, stdout.String(), stderr.String())
+				}
+				for _, name := range tc.names {
+					if !strings.Contains(stdout.String(), name) {
+						t.Errorf("%q: %s is not named in\n%s", args, name, stdout.String())
+					}
 				}
 			}
 		})

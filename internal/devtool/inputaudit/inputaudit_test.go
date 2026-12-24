@@ -1,6 +1,7 @@
 package inputaudit
 
 import (
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,6 +17,16 @@ import (
 // straceRequiredEnv makes a missing strace a failure instead of a skip. The
 // scheduled audit sets it, since no other runner installs strace.
 const straceRequiredEnv = "EVENER_TEST_STRACE_REQUIRED"
+
+func needStrace(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("strace"); err != nil {
+		if os.Getenv(straceRequiredEnv) != "" {
+			t.Fatal(err)
+		}
+		t.Skip("strace is not installed")
+	}
+}
 
 // toyRepo is a checkout shaped like this one for the planner: a root module,
 // and a llm module whose lanes a change to the web frontend skips.
@@ -155,12 +166,7 @@ func TestPlaceSortsPathsByWhoOwnsThem(t *testing.T) {
 // The whole audit against a real test binary: a file read through a computed
 // path is found, and pinned on the test that reads it.
 func TestAuditNamesTheTestThatReadsAnUndeclaredFile(t *testing.T) {
-	if _, err := exec.LookPath("strace"); err != nil {
-		if os.Getenv(straceRequiredEnv) != "" {
-			t.Fatal(err)
-		}
-		t.Skip("strace is not installed")
-	}
+	needStrace(t)
 	a := newAuditor(t, toyRepo(t, toyTest))
 	var observations []*Observation
 	var findings []Finding
@@ -181,5 +187,50 @@ func TestAuditNamesTheTestThatReadsAnUndeclaredFile(t *testing.T) {
 	}
 	if len(findings) != 1 || findings[0].File != undeclared || findings[0].Test != "TestComputed" {
 		t.Fatalf("findings = %+v, want %s read by TestComputed", findings, undeclared)
+	}
+}
+
+// Every lane's own command is audited too: what it reads that a change would
+// not run it for is a finding, and the same file is fine for a lane that a
+// change to it runs.
+func TestAuditLaneHoldsACommandAgainstItsOwnLane(t *testing.T) {
+	needStrace(t)
+	a := newAuditor(t, toyRepo(t, toyTest))
+	for lane, want := range map[string][]string{"tests-parts/nonroot": {undeclared}, "web-unit": nil} {
+		o, found, err := a.AuditLane(t.Context(), lane, []string{"cat", undeclared}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := files(found); !slices.Equal(got, want) {
+			t.Errorf("%s: findings = %q, want %q (saw %v)", lane, got, want, o.Repo)
+		}
+	}
+	if _, _, err := a.AuditLane(t.Context(), "web-unit", []string{"false"}, io.Discard); err == nil {
+		t.Error("a command that failed counts as observed")
+	}
+	if _, _, err := a.AuditLane(t.Context(), "no-such-lane", []string{"true"}, io.Discard); err == nil {
+		t.Error("a lane the planner does not know was audited")
+	}
+}
+
+func TestPartsCoverEveryTestOnce(t *testing.T) {
+	a := newAuditor(t, toyRepo(t, toyTest))
+	b, err := a.build(t.Context(), "llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for part := 1; part <= 3; part++ {
+		selected := GateTests()
+		selected.Part, selected.Parts = part, 3
+		tests, err := b.tests(t.Context(), selected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, tests...)
+	}
+	slices.Sort(got)
+	if want := []string{"TestComputed", "TestDeclared", "TestQuiet", "TestSkipped"}; !slices.Equal(got, want) {
+		t.Fatalf("tests = %q, want %q", got, want)
 	}
 }

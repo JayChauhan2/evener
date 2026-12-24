@@ -16,15 +16,16 @@ import (
 
 // Finding is one file a run touched that the planner does not tie to it.
 type Finding struct {
+	// Package and Test name what touched it, the test when known. Both are
+	// empty when a lane's command did.
 	Package string
-	// Test names the test that touched it, when known.
-	Test string
-	File string
+	Test    string
+	File    string
 	// How is the observation's note, or "compiled" for a file the test
 	// binary is built from.
 	How string
-	// SkippedLanes are the CI lanes that run the package's tests and that a
-	// change to File alone would skip.
+	// SkippedLanes are the CI lanes that run the package's tests, or the one
+	// whose command ran, that a change to File alone would skip.
 	SkippedLanes []string
 }
 
@@ -36,10 +37,22 @@ func (a *Auditor) findings(o *Observation) []Finding {
 	var found []Finding
 	for _, name := range slices.Sorted(maps.Keys(o.Repo)) {
 		for _, file := range a.changesSeen(name, o.Repo[name]) {
+			if o.Lane != "" {
+				if a.declared.Skips(o.Lane, file) {
+					found = append(found, Finding{File: file, How: o.Repo[name], SkippedLanes: []string{o.Lane}})
+				}
+				continue
+			}
 			found = append(found, a.check(o.Package, o.Test, file, o.Repo[name])...)
 		}
 	}
 	return found
+}
+
+// Judge holds a recorded observation against the planner as it is now. The
+// error says the run was not observed in full.
+func (a *Auditor) Judge(o *Observation) ([]Finding, error) {
+	return a.findings(o), o.incomplete()
 }
 
 func (a *Auditor) check(pkg, test, file, how string) []Finding {

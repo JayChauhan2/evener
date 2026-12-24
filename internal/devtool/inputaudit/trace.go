@@ -407,6 +407,12 @@ func openKind(flags string) touchKind {
 }
 
 func (s *reducer) touch(p *process, name string, how touchKind) {
+	// The go command has git compare the whole tree with HEAD, to stamp
+	// "modified" into a binary. CI builds a clean tree, so that answer never
+	// changes with a file.
+	if p.program == "git" && p.parent == "go" && how&(didStat|didList|wasAbsent) == how {
+		return
+	}
 	name = strings.TrimSuffix(name, " (deleted)")
 	was, seen := s.Paths[name]
 	if was&didWrite != 0 {
