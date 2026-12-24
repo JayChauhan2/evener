@@ -213,6 +213,22 @@ func TestAuditLaneHoldsACommandAgainstItsOwnLane(t *testing.T) {
 	}
 }
 
+// A test can leave a daemon running, which its own end does not wait for.
+func TestAuditDoesNotWaitForWhatACommandLeavesRunning(t *testing.T) {
+	needStrace(t)
+	a := newAuditor(t, toyRepo(t, toyTest))
+	o, found, err := a.AuditLane(t.Context(), "tests-parts/nonroot", []string{"sh", "-c", "sleep 86400 & exec cat " + undeclared}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(o.Left, []string{"sleep"}) {
+		t.Errorf("left running = %q, want the sleep", o.Left)
+	}
+	if got := files(found); !slices.Equal(got, []string{undeclared}) {
+		t.Errorf("findings = %q, want %s", got, undeclared)
+	}
+}
+
 func TestPartsCoverEveryTestOnce(t *testing.T) {
 	a := newAuditor(t, toyRepo(t, toyTest))
 	b, err := a.build(t.Context(), "llm")

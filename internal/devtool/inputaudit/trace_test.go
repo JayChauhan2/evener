@@ -10,7 +10,7 @@ import (
 
 func parse(t *testing.T, lines ...string) *trace {
 	t.Helper()
-	seen, err := parseTrace(strings.NewReader(strings.Join(lines, "\n")+"\n"), "/repo/pkg")
+	seen, err := parseTrace(strings.NewReader(strings.Join(lines, "\n")+"\n"), "/repo/pkg", func() {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,6 +141,27 @@ func TestTraceLeavesOutTouchesNoChangeCanAlter(t *testing.T) {
 		if _, kept := seen.Paths[tc.file]; kept != tc.kept {
 			t.Errorf("[%s] touching %s: kept = %v, want %v", tc.argv, tc.file, kept, tc.kept)
 		}
+	}
+}
+
+// How the command ended is its own process's end, not a child's, and a process
+// that never ended is one it left running.
+func TestTraceTellsTheCommandsEndFromItsChildrens(t *testing.T) {
+	seen := parse(t,
+		`10 execve("/bin/sh", ["sh"], 0x7ff /* 9 vars */) = 0`,
+		`10 clone(child_stack=NULL, flags=SIGCHLD) = 11`,
+		`10 clone(child_stack=NULL, flags=SIGCHLD) = 12`,
+		`11 execve("/bin/false", ["false"], 0x7ff /* 9 vars */) = 0`,
+		`12 execve("/bin/sleep", ["sleep", "9"], 0x7ff /* 9 vars */) = 0`,
+		`11 +++ exited with 1 +++`,
+		`10 +++ superseded by execve in pid 13 +++`,
+		`10 +++ killed by SIGKILL +++`,
+	)
+	if seen.Exit != "killed by SIGKILL" {
+		t.Errorf("exit = %q", seen.Exit)
+	}
+	if got := slices.Sorted(maps.Keys(seen.Left)); !slices.Equal(got, []string{"sleep"}) {
+		t.Errorf("left running = %q, want sleep", got)
 	}
 }
 

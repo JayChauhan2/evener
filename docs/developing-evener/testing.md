@@ -1154,6 +1154,8 @@ in the test (a `Join` of literals is enough), not by widening the classifier.
   fail instead of skipping.
 - What it did not run it did not see: it prints each test the host made skip,
   and fails when a test fails, since that test stopped short of what it reads.
+  A process a test leaves running ends a second after the test does, and the
+  audit names its program.
 - `AUDIT_ARGS="-json FILE"` keeps every observation, with what a file list
   cannot declare: paths outside the repository, git state, programs run,
   addresses reached, and variables the test process read. A trace shows

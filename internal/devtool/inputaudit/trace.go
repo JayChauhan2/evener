@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // touchKind is how a traced run touched one path.
@@ -39,8 +41,11 @@ type trace struct {
 	// By names the program that first touched each path and the one that ran
 	// it, as in "git status<go build" for the git a build starts.
 	By map[string]string
-	// Programs are the files executed.
-	Programs map[string]bool
+	// Programs are the files executed, and Left the programs of processes the
+	// command left running when it ended.
+	Programs, Left map[string]bool
+	// Exit is how the command ended, as in "exited with 0".
+	Exit string
 	// Network is each address reached outside loopback, and each unix socket.
 	Network map[string]bool
 	// Unplaced counts relative paths whose working directory was unknown.
@@ -68,8 +73,13 @@ func Tracer() (string, error) {
 // ErrTraced says this process is itself being traced.
 var ErrTraced = errors.New("this process is already traced")
 
-// runTraced runs cmd under strace and reduces what it and its children did. The
-// error is the command's own, or the tracer's when it could not run.
+// settle is how long what a command left running has to end by itself. The
+// command's result is fixed by then, so nothing seen later could bear on it.
+const settle = time.Second
+
+// runTraced runs cmd under strace until it ends, and reduces what it and its
+// children did. The error is the tracer's; how the command ended is in the
+// trace.
 func runTraced(cmd *exec.Cmd) (*trace, error) {
 	strace, err := Tracer()
 	if err != nil {
@@ -83,7 +93,7 @@ func runTraced(cmd *exec.Cmd) (*trace, error) {
 	// strace opens the pipe through this process's descriptor table, so the
 	// traced command never inherits it.
 	args := []string{
-		"strace", "-f", "-qq", "--seccomp-bpf", "-y", "-x", "-s", "128", "-e", syscalls, "-e", "signal=none",
+		"strace", "-f", "--quiet=attach,personality", "--interruptible=waiting", "--seccomp-bpf", "-y", "-x", "-s", "128", "-e", syscalls, "-e", "signal=none",
 		"-o", fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), w.Fd()), "--", cmd.Path,
 	}
 	cmd.Args = append(args, cmd.Args[1:]...)
@@ -98,8 +108,15 @@ func runTraced(cmd *exec.Cmd) (*trace, error) {
 		_ = w.Close()
 		exited <- err
 	}()
-	seen, parseErr := parseTrace(r, cmd.Dir)
-	return seen, errors.Join(parseErr, <-exited)
+	seen, err := parseTrace(r, cmd.Dir, func() {
+		// strace follows every process to its end, and a daemon has none. It
+		// kills what it still traces when it is told to stop.
+		time.AfterFunc(settle, func() { _ = cmd.Process.Signal(syscall.SIGTERM) })
+	})
+	if exit := <-exited; err == nil && seen.Exit == "" {
+		err = fmt.Errorf("the trace ended before the command: %w", exit)
+	}
+	return seen, err
 }
 
 // process is the state a thread shares with its process: the working
@@ -114,17 +131,20 @@ type reducer struct {
 	// pending holds each thread's call that has started and not returned.
 	pending map[int]string
 	first   *process
+	root    int
+	ended   func()
 }
 
-// parseTrace reduces strace -f -y output. dir is the traced command's directory.
-func parseTrace(r io.Reader, dir string) (*trace, error) {
+// parseTrace reduces strace -f -y output. dir is the traced command's
+// directory, and ended is called when the command itself has exited.
+func parseTrace(r io.Reader, dir string, ended func()) (*trace, error) {
 	s := &reducer{
 		trace: &trace{
 			Paths: map[string]touchKind{}, By: map[string]string{},
-			Programs: map[string]bool{}, Network: map[string]bool{},
+			Programs: map[string]bool{}, Network: map[string]bool{}, Left: map[string]bool{},
 		},
 		procs: map[int]*process{}, pending: map[int]string{},
-		first: &process{cwd: dir},
+		first: &process{cwd: dir}, ended: ended,
 	}
 	in := bufio.NewReaderSize(r, 1<<16)
 	for {
@@ -133,6 +153,9 @@ func parseTrace(r io.Reader, dir string) (*trace, error) {
 			s.line(strings.TrimSuffix(line, "\n"))
 		}
 		if errors.Is(err, io.EOF) {
+			for _, p := range s.procs {
+				s.Left[p.program] = true
+			}
 			return s.trace, nil
 		}
 		if err != nil {
@@ -156,7 +179,18 @@ func (s *reducer) line(line string) {
 	}
 	rest = strings.TrimLeft(rest, " ")
 	switch {
-	case strings.HasPrefix(rest, "+++") || strings.HasPrefix(rest, "---"):
+	case strings.HasPrefix(rest, "---"):
+		return
+	case strings.HasPrefix(rest, "+++ superseded"):
+		// Another thread executed a program and took this one's id.
+		return
+	case strings.HasPrefix(rest, "+++ "):
+		delete(s.procs, pid)
+		delete(s.pending, pid)
+		if pid == s.root && s.Exit == "" {
+			s.Exit = strings.Trim(rest, "+ ")
+			s.ended()
+		}
 		return
 	case strings.HasSuffix(rest, unfinished):
 		s.process(pid)
@@ -190,8 +224,8 @@ func (s *reducer) process(pid int) *process {
 		return p
 	}
 	p := &process{}
-	if len(s.procs) == 0 {
-		p = s.first
+	if s.root == 0 {
+		s.root, p = pid, s.first
 	}
 	var parent *process
 	creators := 0

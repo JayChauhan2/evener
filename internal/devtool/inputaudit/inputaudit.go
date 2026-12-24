@@ -83,7 +83,9 @@ type Observation struct {
 	Git      map[string]string `json:"git,omitempty"`
 	Outside  map[string]string `json:"outside,omitempty"`
 	Programs []string          `json:"programs,omitempty"`
-	Network  []string          `json:"network,omitempty"`
+	// Left are the programs the process left running, which ended with it.
+	Left    []string `json:"left,omitempty"`
+	Network []string `json:"network,omitempty"`
 	// Env are the variables the test process read through package os.
 	Env []string `json:"env,omitempty"`
 	// Unplaced counts relative paths the trace could not resolve.
@@ -232,13 +234,13 @@ func (a *Auditor) trace(cmd *exec.Cmd, o *Observation, home string) error {
 	started := time.Now()
 	seen, err := runTraced(cmd)
 	o.Seconds = time.Since(started).Seconds()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	if err != nil {
 		return err
 	}
-	if exit != nil {
-		o.Failure = exit.Error()
+	if seen.Exit != "exited with 0" {
+		o.Failure = seen.Exit
 	}
+	o.Left = slices.Sorted(maps.Keys(seen.Left))
 	if state := cmd.ProcessState; state != nil {
 		o.CPUSeconds = (state.UserTime() + state.SystemTime()).Seconds()
 	}
