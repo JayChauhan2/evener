@@ -39,8 +39,8 @@ cells += [
     lane("race-nonagent", "race-nonagent", "race-module-shards/nonagent", "make test-race RACE_SCOPE=nonagent"),
     {"name": "lint-repository", "kind": "plain", "cache": "lint-repository",
      "setup": "python3 -m pip install --break-system-packages \"pytest==$(awk '$1==\"pytest\" {print $2}' .tool-versions)\" && make tools-gitleaks",
-     "run": "EVENER_GITLEAKS_REQUIRED=1 make lint-generated lint-naming lint-gofmt lint-internal lint-prompt-eval lint-package-imports "
-            "lint-js-toolchain-pins lint-repo-audit secret-scan"},
+     "run": "EVENER_GITLEAKS_REQUIRED=1 make -k secret-scan lint-generated lint-naming lint-gofmt lint-internal lint-prompt-eval lint-package-imports "
+            "lint-js-toolchain-pins lint-repo-audit"},
 ]
 if __name__ == "__main__":
     print("cells=" + json.dumps([c for c in cells if re.search(sys.argv[1], c["name"])]))

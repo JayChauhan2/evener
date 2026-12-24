@@ -83,7 +83,7 @@ if runs and runs[0].get("lane"):
         if f in tracked:
             tops[("/".join(f.split("/")[:2]), kinds(how))] += 1
     section("lane: tracked files by directory", [f"{d} {k} {n}" for (d, k), n in tops.most_common(80)])
-peers = collections.Counter(p for o in runs for p in o.get("network") or [])
+peers = collections.Counter(re.sub(r"\d{4,}", "N", p) if p.startswith("unix") else p for o in runs for p in o.get("network") or [])
 section("network peers", [f"{p} {n}" for p, n in peers.most_common(60)])
 quiet = re.compile(r"^/(proc|sys|usr/lib/locale|usr/share/(locale|zoneinfo)|etc/(ld\.so|localtime|locale)|lib/|usr/lib/(x86_64|gcc|python3)|lib64|dev($|/)|usr/include|opt/hostedtoolcache|usr/lib/node_modules)")
 outside = collections.Counter(re.sub(r"\d{3,}", "N", p) for o in runs for p, how in (o.get("outside") or {}).items() if not quiet.match(p) and "w" not in kinds(how) and kinds(how) != "a")
