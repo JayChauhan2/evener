@@ -22,8 +22,8 @@ func wantPaths(t *testing.T, seen *trace, want map[string]touchKind) {
 	if !maps.Equal(seen.Paths, want) {
 		t.Errorf("paths = %v\nwant    %v", seen.Paths, want)
 	}
-	if seen.Unplaced != 0 {
-		t.Errorf("%d paths unplaced", seen.Unplaced)
+	if len(seen.Unplaced) != 0 {
+		t.Errorf("unplaced: %v", seen.Unplaced)
 	}
 }
 
@@ -162,6 +162,26 @@ func TestTraceTellsTheCommandsEndFromItsChildrens(t *testing.T) {
 	}
 	if got := slices.Sorted(maps.Keys(seen.Left)); !slices.Equal(got, []string{"sleep"}) {
 		t.Errorf("left running = %q, want sleep", got)
+	}
+}
+
+// Two processes created at once leave open which one a new process came from,
+// until it shows its own directory. A path before that is named, not dropped.
+func TestTraceNamesAPathItCannotPlace(t *testing.T) {
+	lines := []string{
+		`10 chdir("/repo/pkg") = 0`,
+		`10 clone(child_stack=NULL, flags=SIGCHLD) = 11`,
+		`11 chdir("/repo/other") = 0`,
+		`10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>`,
+		`11 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>`,
+		`12 access("early", F_OK) = 0`,
+		`12 openat(AT_FDCWD</repo/other>, "/etc/hosts", O_RDONLY) = 3</etc/hosts>`,
+		`12 access("later", F_OK) = 0`,
+	}
+	if seen, err := parseTrace(strings.NewReader(strings.Join(lines, "\n")+"\n"), "/repo/pkg", func() {}); err != nil {
+		t.Fatal(err)
+	} else if !seen.Unplaced["early"] || len(seen.Unplaced) != 1 || seen.Paths["/repo/other/later"] == 0 {
+		t.Errorf("unplaced %v, paths %v", seen.Unplaced, seen.Paths)
 	}
 }
 

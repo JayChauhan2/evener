@@ -48,8 +48,8 @@ type trace struct {
 	Exit string
 	// Network is each address reached outside loopback, and each unix socket.
 	Network map[string]bool
-	// Unplaced counts relative paths whose working directory was unknown.
-	Unplaced int
+	// Unplaced are relative paths whose working directory was unknown.
+	Unplaced map[string]bool
 }
 
 // syscalls are the calls traced: every call that takes a path, process
@@ -141,7 +141,7 @@ func parseTrace(r io.Reader, dir string, ended func()) (*trace, error) {
 	s := &reducer{
 		trace: &trace{
 			Paths: map[string]touchKind{}, By: map[string]string{},
-			Programs: map[string]bool{}, Network: map[string]bool{}, Left: map[string]bool{},
+			Programs: map[string]bool{}, Network: map[string]bool{}, Left: map[string]bool{}, Unplaced: map[string]bool{},
 		},
 		procs: map[int]*process{}, pending: map[int]string{},
 		first: &process{cwd: dir}, ended: ended,
@@ -392,18 +392,23 @@ func (s *reducer) resolve(p *process, c call, position [2]int) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if path.IsAbs(name) {
-		return path.Clean(name), true
-	}
 	base := p.cwd
 	if position[0] >= 0 {
 		base, ok = descriptorPath(c.args[position[0]])
-		if !ok {
-			return "", false
+		// A process whose creation the trace interleaved with another's shows
+		// where it runs in its first call that names the directory.
+		if ok && strings.HasPrefix(c.args[position[0]], "AT_FDCWD") {
+			p.cwd = base
 		}
 	}
+	if path.IsAbs(name) {
+		return path.Clean(name), true
+	}
+	if !ok {
+		return "", false
+	}
 	if base == "" {
-		s.Unplaced++
+		s.Unplaced[name] = true
 		return "", false
 	}
 	return path.Join(base, name), true
