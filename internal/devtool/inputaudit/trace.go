@@ -482,7 +482,8 @@ func programName(file string, args []string) string {
 	return name
 }
 
-// changesNothing reports a touch whose answer no change to the file can alter.
+// changesNothing reports a touch through which no change to the file can pass a
+// run that should have failed.
 //
 // git status and describe compare the tree with HEAD, for a build's version
 // stamp among others. CI checks out a clean tree, so the files in it never
@@ -490,7 +491,9 @@ func programName(file string, args []string) string {
 //
 // The go command looks at every file of a package it loads, but builds with a
 // package's tests only when it tests or vets that package, and then it reads
-// them.
+// them. A test file whose package clause or imports do not parse, or that names
+// another package, does stop every command that loads the package. It stops the
+// package's own tests too, and a change to the file runs those.
 func changesNothing(program, name string, how touchKind) bool {
 	switch program {
 	case "git status", "git describe":

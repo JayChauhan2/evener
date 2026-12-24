@@ -1140,12 +1140,13 @@ classifier ties to them, so a computed path shows up whatever built it. It
 counts a repository file a test or any process it starts reads, asks about, or
 looks for in vain; a name that could be added to a directory it lists; and
 every file the test binary is built from, with the names an embed pattern would
-take if someone added them. It leaves out two touches no change can alter: git
-comparing the clean checkout with HEAD, and the go command looking at the test
-files of a package it only builds. For each file the audit asks the classifier
-which lanes a change to it alone would skip, and fails, naming the file
-and the test, when one of them runs the test. Fix a finding by naming the path
-in the test (a `Join` of literals is enough), not by widening the classifier.
+take if someone added them. It leaves out two touches that can hide no failure:
+git comparing the clean checkout with HEAD, and the go command looking at the
+test files of a package it only builds. For each file the audit asks the
+classifier which lanes a change to it alone would skip, and fails, naming the
+file and the test, when one of them runs the test. Fix a finding by naming the
+path in the test (a `Join` of literals is enough), not by widening the
+classifier.
 
 - It needs Linux and `strace`, and runs one package at a time
   (`AUDIT_PACKAGES="./llm/..."` narrows it), so it belongs on a schedule
@@ -1170,6 +1171,23 @@ in the test (a `Join` of literals is enough), not by widening the classifier.
   recorded in.
 - A build asks git whether the tree is clean, which touches every tracked file.
   CI's tree always is, so the audit leaves that comparison out.
+- Two groups of findings can hide no failure, and need no change to the
+  classifier:
+  - *Test files of a package the lane only loads.* `go test` and `go list` look
+    at the test files of every package they load, and read some of them. Only
+    the top of the file can matter there: if its package clause or imports do
+    not parse, or it names another package, the package does not load, while a
+    body that does not compile changes nothing. A file that stops the load also
+    fails its own package's tests, and a change to it runs them; the audit
+    checks that for every package it runs. The audit still lists these files,
+    because the trace of a lane does not say which packages the lane tests and
+    which it only loads.
+  - *Folders without Go that `lint-golangci` walks.* `go list ./...` lists every
+    folder to find packages, so the audit names a file that could be added to
+    each. Only a Go file changes what it finds, and any Go file runs the lane.
+    It also reads `cmd/evener-hub/frontend/dist/PLACEHOLDER`, which the hub
+    embeds; without that file the hub's own tests do not build, and a change to
+    it runs them.
 
 ## CI Caches
 
