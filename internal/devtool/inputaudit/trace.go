@@ -308,6 +308,8 @@ func (s *reducer) apply(pid int, c call) {
 	case c.name == "connect" || strings.HasPrefix(c.name, "send"):
 		s.peers(strings.Join(c.args, ", "))
 		return
+	case len(c.args) == 0:
+		return
 	case c.name == "getdents64":
 		if dir, ok := descriptorPath(c.args[0]); ok {
 			s.touch(p, dir, didList)
@@ -413,7 +415,6 @@ func (s *reducer) touch(p *process, name string, how touchKind) {
 	if p.program == "git" && p.parent == "go" && how&(didStat|didList|wasAbsent) == how {
 		return
 	}
-	name = strings.TrimSuffix(name, " (deleted)")
 	was, seen := s.Paths[name]
 	if was&didWrite != 0 {
 		return
@@ -445,14 +446,15 @@ func (s *reducer) peers(args string) {
 }
 
 // descriptorPath is the path strace -y prints after a descriptor, as in
-// "3</repo/go.mod>". Sockets and pipes have none.
+// "3</repo/go.mod>", less the mark the kernel adds to one no longer there.
+// Sockets and pipes have none.
 func descriptorPath(arg string) (string, bool) {
 	_, rest, ok := strings.Cut(arg, "<")
 	if !ok {
 		return "", false
 	}
 	name, _, ok := strings.Cut(rest, ">")
-	name = unescape(name)
+	name = strings.TrimSuffix(unescape(name), " (deleted)")
 	return name, ok && path.IsAbs(name)
 }
 

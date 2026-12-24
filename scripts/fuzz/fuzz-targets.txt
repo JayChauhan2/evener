@@ -40,6 +40,7 @@ native:.:./internal/apphistory:FuzzHistoryContentCursor
 native:.:./internal/transcriptindex:FuzzReadMeta
 native:.:./internal/codeworker:FuzzCompileCellAndRemapStack
 native:.:./internal/devtool/mergeq:FuzzParseGitHubAnswers
+native:.:./internal/devtool/inputaudit:FuzzParseTrace
 native:execsupport:./valueexpr:FuzzValueexprScan
 native:execsupport:./valueexpr:FuzzValueexprTokenExpiry
 native:.:./cmd/evener-migrate:FuzzConvertProvidersConfig
