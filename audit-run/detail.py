@@ -31,6 +31,8 @@ for line in open(os.path.join(sys.argv[1], "observations.jsonl"), errors="replac
 
 for line in open(os.path.join(sys.argv[1], "observations.jsonl"), errors="replace"):
     o = json.loads(line)
+    if o.get("unplaced"):
+        print("\t".join(["UNPLACED", o.get("lane") or o.get("package", ""), o.get("test", ""), " ".join(o["unplaced"])]))
     if o.get("left"):
         print("\t".join(["LEFT", o.get("lane") or o.get("package", ""), o.get("test", ""), ", ".join(o["left"])]))
 

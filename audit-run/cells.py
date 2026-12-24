@@ -17,6 +17,7 @@ cells += [go(f"root-{k}", "tests-root", f"-each-test -part {k}/3 .") for k in ra
 cells += [go(f"hub-{k}", "tests-root", f"-each-test -part {k}/8 ./cmd/evener-hub") for k in range(1, 9)]
 cells += [go(f"evener-{k}", "tests-root", f"-each-test -part {k}/2 ./cmd/evener") for k in range(1, 3)]
 cells += [go(f"agent-{k}", "tests-nonroot", f"-each-test -part {k}/8 ./agent") for k in range(1, 9)]
+cells += [go("fuzz-module", "fuzz", "-each-test ./fuzz/...")]
 cells += [go(f"rest-{k}", "tests-nonroot" if k % 2 else "tests-root", f"-each-test @rest-{k}/5") for k in range(1, 6)]
 cells += [
     lane("web-unit", "web-unit", "web-unit", "make test-web"),

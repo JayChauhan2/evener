@@ -32,7 +32,7 @@ section("totals", [
     f"observations {len(runs)}, packages {len({o.get('package') for o in runs if o.get('package')})}, tests ran {sum(o['ran'] for o in runs)}, "
     f"skipped {sum(len(o.get('skipped') or []) for o in runs)}, failed {sum(len(o.get('failed') or []) for o in runs)}, "
     f"not clean {sum(1 for o in runs if o.get('failure'))}",
-    f"seconds {sum(o['seconds'] for o in runs):.0f}, cpu {sum(o['cpu_seconds'] for o in runs):.0f}, unplaced {sum(o.get('unplaced', 0) for o in runs)}",
+    f"seconds {sum(o['seconds'] for o in runs):.0f}, cpu {sum(o['cpu_seconds'] for o in runs):.0f}, unplaced {sum(len(o.get('unplaced') or []) for o in runs)}",
     "changed tracked files: " + (read("changed-files").strip() or "none"),
 ])
 
