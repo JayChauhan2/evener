@@ -1244,7 +1244,6 @@ that compiles the most. If the job needs its own kind, read the size of a
 comparable kind's newest entry, add it to the current total, and keep the total
 under 6GB. Restore with go-cache-restore (or setup-toolchain's
 `go-cache-kind`), and save with go-cache-save after the job's last Go step.
-Swift qualification builds in the runner’s local DerivedData directory.
 
 To read the budget, list the entries and the total:
 
@@ -1258,6 +1257,43 @@ Every entry should be on `refs/heads/main`, one per prefix, apart from a
 `setup-ruby-bundler-cache-…` entry from the Swift iPhone workflow and the
 release workflow's tag-scoped entries. `cache-prune`'s log prints the total
 after each main push.
+
+### Saved iPhone Builds
+
+The iPhone lanes of `.github/workflows/ios-swift.yml` keep nothing in the
+Actions cache. A push to main that starts the workflow restores nothing,
+builds from scratch, and uploads what it compiled as workflow artifacts, which
+have no share in the 10GB and expire after 7 days. Pull requests, merge groups
+and dispatches restore the newest one before they build.
+`ios/scripts/saved-build.sh` does both. There are three kinds:
+
+- **`simulator`** (the Debug app and its tests) and **`archive`** (the Release
+  archive): Xcode's compile cache. Xcode looks each compile up by the content
+  of everything it reads and its flags, so a changed file, or a file that
+  imports it, is compiled.
+- **`kit`** (the `EvenerKit` tests, also restored by the pairing lane): the
+  package's `.build` directory. SwiftPM has no compile cache and compares
+  modification times, and a checkout gives every file a new one, so
+  `ios/scripts/build-tree.py` records each source's digest and time, and after
+  a restore gives the sources that still match their recorded times back.
+
+Only compiled output is reused. Each run of a lane still links its products and
+runs all of its tests or bundle checks.
+
+- **Only main's own builds are restored.** Any pull request can upload an
+  artifact under any name, so the script asks GitHub for the workflow's pushes
+  to main and takes artifacts from those runs alone.
+- **A saved build cannot fail a lane.** The restore step continues on error and
+  unpacks beside the build directory, moving the result into place only when it
+  is whole. A missing, expired or damaged artifact means a build from scratch.
+- **The name carries the runner image and the Xcode build**, because compiled
+  modules record the SDK they were made from. After GitHub updates the image,
+  lanes build from scratch until the next push to main that starts the
+  workflow.
+
+`TestIOSSavedBuildsCannotFailALane` pins who may save and restore, and
+`TestIOSSavedBuildReachesALaterCheckout` runs the shipped script against a stub
+`gh` that also lists builds from a pull request and another branch.
 
 ## The Test Timing Ratchet
 
