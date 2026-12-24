@@ -227,6 +227,13 @@ func TestAuditDoesNotWaitForWhatACommandLeavesRunning(t *testing.T) {
 	if got := files(found); !slices.Equal(got, []string{undeclared}) {
 		t.Errorf("findings = %q, want %s", got, undeclared)
 	}
+	o, _, err = a.AuditLane(t.Context(), "tests-parts/nonroot", []string{"sh", "-c", "sleep 86400 & kill -KILL $!; wait"}, io.Discard)
+	if err != nil || len(o.Left) != 0 {
+		t.Errorf("a killed process counts as left running: %q, %v", o.Left, err)
+	}
+	if _, _, err := a.AuditLane(t.Context(), "tests-parts/nonroot", []string{"sh", "-c", "kill -KILL $$"}, io.Discard); err == nil {
+		t.Error("a command that was killed counts as observed")
+	}
 }
 
 func TestPartsCoverEveryTestOnce(t *testing.T) {

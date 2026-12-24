@@ -56,6 +56,10 @@ type trace struct {
 // creation, directory listing, and the calls that name a network peer.
 const syscalls = "trace=%file,%process,getdents64,fchdir,connect,sendto,sendmsg,sendmmsg"
 
+// signals leaves out the two that fill a trace. strace says nothing of the end
+// of a process killed by a signal it was not asked to show.
+const signals = "signal=!urg,chld"
+
 // Tracer is the strace that can trace from here, or why there is none. A
 // process under a trace cannot start another.
 func Tracer() (string, error) {
@@ -93,7 +97,7 @@ func runTraced(cmd *exec.Cmd) (*trace, error) {
 	// strace opens the pipe through this process's descriptor table, so the
 	// traced command never inherits it.
 	args := []string{
-		"strace", "-f", "--quiet=attach,personality", "--interruptible=waiting", "--seccomp-bpf", "-y", "-x", "-s", "128", "-e", syscalls, "-e", "signal=none",
+		"strace", "-f", "--quiet=attach,personality", "--interruptible=waiting", "--seccomp-bpf", "-y", "-x", "-s", "128", "-e", syscalls, "-e", signals,
 		"-o", fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), w.Fd()), "--", cmd.Path,
 	}
 	cmd.Args = append(args, cmd.Args[1:]...)
