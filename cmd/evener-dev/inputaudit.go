@@ -165,6 +165,9 @@ func (a *inputAudit) observed(o *inputaudit.Observation, found []inputaudit.Find
 	}
 	_, _ = fmt.Fprintf(a.stdout, "%s: %d tests in %.1fs, %d repository paths, %d git paths, %d programs, %d network peers\n",
 		observationName(o), o.Ran, o.Seconds, len(o.Repo), len(o.Git), len(o.Programs), len(o.Network))
+	for _, program := range o.Left {
+		_, _ = fmt.Fprintf(a.stdout, "  left running: %s\n", program)
+	}
 	for _, test := range o.Skipped {
 		_, _ = fmt.Fprintf(a.stdout, "  unobserved, skipped: %s\n", test)
 	}

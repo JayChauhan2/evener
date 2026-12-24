@@ -29,7 +29,7 @@ func FuzzParseTrace(f *testing.F) {
 		if strings.ContainsRune(name, 0) || len(name) > 255 {
 			t.Skip("no file has this name")
 		}
-		seen, err := parseTrace(strings.NewReader(before), "/repo/pkg")
+		seen, err := parseTrace(strings.NewReader(before), "/repo/pkg", func() {})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +46,7 @@ func FuzzParseTrace(f *testing.F) {
 		want := path.Join("/fuzzed/dir", name)
 		for _, escape := range []string{`\%03o`, `\x%02x`} {
 			line := pid + ` openat(AT_FDCWD</elsewhere>, "/fuzzed/dir/` + escaped(name, escape) + `", O_RDONLY) = -1 EACCES (Permission denied)`
-			seen, err := parseTrace(strings.NewReader(before+"\n"+line+"\n"), "/repo/pkg")
+			seen, err := parseTrace(strings.NewReader(before+"\n"+line+"\n"), "/repo/pkg", func() {})
 			if err != nil {
 				t.Fatal(err)
 			}
