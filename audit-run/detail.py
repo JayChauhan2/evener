@@ -22,3 +22,17 @@ for line in lines:
         text = " ".join(f"{f}:{how.replace(' ', ':')}" for f, how in touched)
     print("\t".join(["TOUCHED", o.get("lane") or o.get("package", ""), o.get("test", ""), f"{o['seconds']:.2f}", f"{o['cpu_seconds']:.2f}",
                      "failed" if o.get("failure") else "ran" if o["ran"] else "skipped" if o.get("skipped") else "-", str(files), text]))
+
+# Every finding in full, one line for each way a file was touched and by whom.
+import re
+for rules in ("engine", "main"):
+    try:
+        text = open(os.path.join(sys.argv[1], rules + ".out"), errors="replace").read()
+    except FileNotFoundError:
+        continue
+    groups = collections.defaultdict(list)
+    for f, who, how, lanes in re.findall(r"UNDECLARED (.*)\n  touched by (.*) \((.*?)\)\n  a change to it skips (.*)", text):
+        groups[(who, how, lanes)].append(f)
+    for (who, how, lanes), files in sorted(groups.items()):
+        for i in range(0, len(files), 400):
+            print("\t".join(["MISS", rules, who, how, lanes, " ".join(files[i:i + 400])]))

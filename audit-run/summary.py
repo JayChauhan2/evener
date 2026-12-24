@@ -36,15 +36,30 @@ section("totals", [
     "changed tracked files: " + (read("changed-files").strip() or "none"),
 ])
 
+def kind(f):
+    base = f.rsplit("/", 1)[-1]
+    if base.startswith("input_audit_new_entry"):
+        return "NEW" + base[len("input_audit_new_entry"):]
+    return "*_test.go" if base.endswith("_test.go") else "*" + os.path.splitext(base)[1] if "." in base[1:] else base
+
 def findings(text):
-    by = collections.defaultdict(set)
-    listed = collections.Counter()
+    """One line for each way a file was touched: the files by directory and kind, then who touched them."""
+    groups = collections.defaultdict(lambda: (set(), set()))
     for f, who, how, lanes in re.findall(r"UNDECLARED (.*)\n  touched by (.*) \((.*?)\)\n  a change to it skips (.*)", text):
-        if f.endswith("/input_audit_new_entry") or f.endswith("/input_audit_new_entry.go"):
-            listed[("NEW ENTRY in listed directories under " + "/".join(f.split("/")[:-1][:1]) + ("/*.go" if f.endswith(".go") else ""), how, lanes, who)] += 1
+        files_, whos = groups[(how, lanes)]
+        files_.add(f)
+        whos.add(who)
+    lines = []
+    for (how, lanes), (files_, whos) in sorted(groups.items(), key=lambda g: -len(g[1][0])):
+        if len(files_) <= 12:
+            names = " ".join(sorted(files_))
         else:
-            by[f + " | " + how + " | " + lanes].add(who)
-    return [f"{d} ({n} directories) | {how} | {lanes} | {who}" for (d, how, lanes, who), n in sorted(listed.items())] + [f"{k} | {len(v)}: {', '.join(sorted(v)[:4])}" for k, v in sorted(by.items())]
+            by = collections.defaultdict(list)
+            for f in sorted(files_):
+                by["/".join(f.split("/")[:-1][:2]) + "/**/" + kind(f)].append(f)
+            names = " ".join(f"{d}({len(fs)})" if len(fs) > 1 else fs[0] for d, fs in sorted(by.items(), key=lambda x: -len(x[1]))[:40])
+        lines.append(f"[{how}] {len(files_)} files | skips {lanes} | {names} | {len(whos)} touching: {', '.join(sorted(whos)[:12])}")
+    return lines
 
 for rules in ("engine", "main"):
     text = read(rules + ".out")
