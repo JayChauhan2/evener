@@ -589,14 +589,14 @@ func grantOf(job cacheWorkflowJob, workflow map[string]string, scope string) str
 	return workflow[scope]
 }
 
-// Every job that saves through go-cache-save deletes the entry its save
-// supersedes first, so a main push holds one generation per kind instead of
-// two: at this fleet's size that is the difference between ~8.9GB and the
-// 16.02GB peak that made GitHub evict entries no run had restored, the iOS
-// DerivedData tree among them (issue #7025). Deleting needs actions: write,
-// and go-cache-save downgrades a refused delete to a warning, so a missing
-// grant silently restores the two-generation peak. The delete must also
-// precede the save, in the action and in the iOS lane.
+// Every job that saves a cache entry through go-cache-save deletes the entry
+// its save supersedes first, so a main push holds one generation per kind
+// instead of two (issue #7025). Deleting needs actions: write, and
+// go-cache-save downgrades a refused delete to a warning, so a missing grant
+// silently keeps two generations. A job whose kind is an artifact deletes
+// nothing, and needs actions: read to find and download it: without that it
+// builds cold on every run while looking cached. The delete must also precede
+// the save, in the action and in the iOS lane.
 func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 	index := func(steps []cacheWorkflowStep, name string) int {
 		for i, step := range steps {
@@ -606,18 +606,31 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 		}
 		return -1
 	}
+	artifacts := goCacheArtifacts(t)
 	saving := 0
 	for _, path := range goCacheWorkflows {
 		workflowGrants := readWorkflowGrants(t, path)
 		for name, job := range readCacheWorkflow(t, path) {
+			want := ""
+			for _, cell := range matrixCells(job) {
+				artifact := artifacts[jobKind(job, cell)]
+				if artifact != "" && want == "" {
+					want = "read"
+				}
+				for _, step := range job.Steps {
+					if step.Uses == "./.github/actions/go-cache-save" && (artifact == "" || step.With["modules"] == "true") {
+						want = "write"
+					}
+				}
+			}
+			if got := grantOf(job, workflowGrants, "actions"); want != "" && got != want {
+				t.Errorf("%s %s: actions %q, want %q for the Go caches it restores and saves", path, name, got, want)
+			}
 			for _, step := range job.Steps {
 				if step.Uses != "./.github/actions/go-cache-save" {
 					continue
 				}
 				saving++
-				if got := grantOf(job, workflowGrants, "actions"); got != "write" {
-					t.Errorf("%s %s: go-cache-save deletes a predecessor, actions %q, want write", path, name, got)
-				}
 				// A job-level permissions block replaces every scope, so the
 				// grant must keep the checkout's contents access too.
 				if got := grantOf(job, workflowGrants, "contents"); got != "read" && got != "write" {

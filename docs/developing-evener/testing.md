@@ -1168,20 +1168,24 @@ pull request in the merge queue, which still runs every lane.
 
 ## CI Caches
 
-GitHub gives the repository 10GB of Actions cache. Past that it evicts the
-least recently accessed entries, whatever they are, so an over-budget cache
-evicts entries lanes are still restoring, and those lanes run cold and slow.
-Each saving job deletes the entry its save supersedes before it saves, so a
-main push never holds two generations of a kind and its peak is the steady
-state plus that push's own growth. Keep the steady state under 6GB: that
+The Go build caches are kept in two places. The large kinds, about 7.5GB
+together, are artifacts of main's CI runs. Everything else is an entry of the
+Actions cache, which gives the repository 10GB. Past that it evicts the least
+recently accessed entries, whatever they are, so an over-budget cache evicts
+entries lanes are still restoring, and those lanes run cold and slow.
+Each job that saves an entry deletes the one its save supersedes before it
+saves, so a main push never holds two generations of a kind and its peak is the
+steady state plus that push's own growth. Keep the entries under 6GB: that
 headroom is what keeps a push's growth clear of the line.
 
 What is cached, and where it is saved:
 
-- **Go build cache, one entry per kind.** `.github/actions/go-cache-restore`
-  restores the newest `go-<kind>-<os>-<arch>-<go version>-<commit>` entry by
-  prefix; `.github/actions/go-cache-save` deletes the entries that save
-  supersedes and then saves this commit's entry, on pushes to main only. Jobs
+- **Go build cache, one per kind.** `.github/actions/go-cache-restore` restores
+  the newest one main saved, and `.github/actions/go-cache-save` saves this
+  commit's, on pushes to main only. The race, tests, lint, static-build and
+  fuzz-replay kinds are artifacts named `go-<kind>-<os>-<arch>-<go version>`;
+  the web, docs, fuzz-checks and dependency-review kinds are cache entries
+  `go-<kind>-<os>-<arch>-<go version>-<commit>`, restored by prefix. Jobs
   whose compiled output differs (race and non-race, lint, vet,
   tags) use different kinds; jobs that compile nearly the same thing share one,
   saved by one of them. The parts of a split lane share a kind (`race-agent`,
@@ -1206,14 +1210,37 @@ What is cached, and where it is saved:
   here. `TestBuiltInToolchainCachesStayOff` pins this for every workflow that
   runs on pull requests.
 
-The rules that keep the budget:
+How the large kinds are kept:
 
-- **One generation on main.** Every job that saves through `go-cache-save`
-  deletes the entries its save supersedes
+- **An upload replaces nothing.** Artifacts do not count against the 10GB, so a
+  kind's last cache stays readable until its successor is complete. As cache entries these kinds left no room for two generations: each
+  save deleted its predecessor first, and every run that started before the new
+  entry was saved found none and compiled from scratch.
+- **Only main's own runs are read.** Any pull request can upload an artifact
+  under any name. `scripts/ops/go-cache-artifact.sh` therefore never looks one
+  up by name across the repository: it lists the runs of `ci.yml` that a push to
+  main started, checks each answer's event, branch, workflow file and
+  repository again, and asks those runs for the artifact, newest first.
+  `TestGoCacheArtifactComesOnlyFromPushesToMain` runs it against runs that
+  fail each check. The lookup and download need `actions: read`, which a fork's
+  pull request has.
+- **A missing cache is a slow run, never a failed one.** The download is
+  unpacked beside the cache directory and moved into place whole, within a time
+  limit; when none is found, or it is expired, cut short or damaged, the
+  directory stays as it was and the job compiles what it needs.
+  `TestGoCacheArtifactFailuresLeaveTheJobAsItWas` covers each case.
+- **Nothing private goes in.** Anyone signed in to GitHub can download the
+  artifacts. They hold GOCACHE alone: compiled code of this public repository
+  and its dependencies, and the output of go commands.
+- **Five days.** An artifact expires after five days, so a kind no push to main
+  has saved for that long starts cold.
+
+The rules that keep the cache entries within the budget:
+
+- **One generation on main.** Every job that saves an entry through
+  `go-cache-save` deletes the entries its save supersedes
   before saving, so a main push keeps one entry per kind through the whole save
-  window instead of two generations (issue #7025). Deleting before the save
-  rather than after it matters: `race-agent` alone is about 1.7GiB, enough to
-  cross the line while both copies of that one kind exist. A restore only ever
+  window instead of two generations. A restore only ever
   takes the newest entry of a prefix, so the predecessor is dead weight the
   moment the new entry saves; a save that fails after the delete costs that
   kind one cold run, while leaving the predecessor costs whichever entry the
@@ -1225,15 +1252,15 @@ The rules that keep the budget:
   when the restore exported no prefix or key, which is what a job that failed
   before `go-cache-restore` leaves behind: `gh cache list --key ""` lists
   every entry in the repository, Go and iOS alike, and deleting on it would
-  empty the budget. The delete needs `actions: write`, held by each saving job
-  (skipped wherever the save is) and by `cache-prune` below;
+  empty the budget. The delete needs `actions: write`, held by each job that
+  saves an entry (skipped wherever the save is) and by `cache-prune` below;
   `TestCacheSavesReplaceTheirPredecessor` pins the grant, the main-push guard
   on each delete, the prefix and key it names, and that the delete precedes
   the save. `TestCacheDeleteScriptAgainstStubGH` runs the shipped scripts
   against a stub `gh` and shows each predecessor deleted, the key this run
   saves kept, and exact-hit, unset-prefix and failed-listing runs deleting
   nothing. `TestActionsWriteStaysOnSavingJobs` keeps the scope off every job
-  that does not save a cache, and requires each of those jobs' checkout to set
+  that saves no entry, and requires the checkout of each job that has it to set
   `persist-credentials: false`: a pull request or merge group runs the branch
   author's steps after the checkout, and a persisted credential would leave
   the write-capable token in `.git/config` for any of them to read. The
@@ -1272,12 +1299,13 @@ The rules that keep the budget:
   (every restored kind is saved by a job that restores it, and the module cache
   by exactly one) pin these.
 
-Adding a cache kind costs its trimmed entry's size, once. Before adding one,
+Adding a cache kind costs its trimmed size, once. Before adding one,
 check that an existing kind does not already hold most of what the job
 compiles; if one does, restore that kind instead and save from only the job
-that compiles the most. If the job needs its own kind, read the size of a
-comparable kind's newest entry, add it to the current total, and keep the total
-under 6GB. Restore with go-cache-restore (or setup-toolchain's
+that compiles the most. If the job needs its own kind and it is over about
+200MB, have `go-cache-restore` keep it as an artifact, in the list in its key
+resolution; otherwise read the size of a comparable kind's newest entry, add it
+to the current total, and keep the total under 6GB. Restore with go-cache-restore (or setup-toolchain's
 `go-cache-kind`), and save with go-cache-save after the job's last Go step.
 Swift qualification builds in the runner’s local DerivedData directory.
 

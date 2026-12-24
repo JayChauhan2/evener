@@ -295,7 +295,7 @@ jobs:
         part: [build, vet, vet-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-save deletes the module cache's superseded entry before saving.
     permissions:
       contents: read
       actions: write
@@ -352,10 +352,10 @@ jobs:
         part: [agent, hub, rest]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-restore downloads this kind's artifact.
     permissions:
       contents: read
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -448,10 +448,10 @@ jobs:
         part: [evenerfuzz, evenerfuzz-windows, eval]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-restore downloads this kind's artifact.
     permissions:
       contents: read
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -527,10 +527,10 @@ jobs:
   lint-repository:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-restore downloads this kind's artifact.
     permissions:
       contents: read
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -771,10 +771,10 @@ jobs:
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_root_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-restore downloads this kind's artifact.
     permissions:
       contents: read
-      actions: write
+      actions: read
     steps:
       - name: Record pull request candidate identity
         if: github.event_name == 'pull_request'
@@ -889,10 +889,10 @@ jobs:
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_module_shards || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-restore downloads this kind's artifact.
     permissions:
       contents: read
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -978,10 +978,10 @@ jobs:
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_tests_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-restore downloads this kind's artifact.
     permissions:
       contents: read
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1123,6 +1123,10 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'hub-integration') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # go-cache-restore downloads this kind's artifact.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
 
@@ -1226,10 +1230,10 @@ jobs:
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_fuzz_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    # go-cache-restore downloads this kind's artifact.
     permissions:
       contents: read
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v7
         with:

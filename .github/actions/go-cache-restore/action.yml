@@ -22,6 +22,12 @@ runs:
       run: |
         lscpu | sed -n 's/^Model name: */cpu model: /p'
 
+    # The large kinds are kept as artifacts of main's runs rather than in the
+    # Actions cache: together they fill its 10GB, and staying under that takes
+    # deleting an entry before its successor is saved, which leaves every run
+    # that starts in between without one. A new artifact replaces nothing until
+    # it is complete.
+    #
     # The keys end in the commit, so every save on main is a new entry and
     # every run restores the newest entry by prefix. The Go version is in the
     # prefix because a toolchain bump makes every older entry dead weight.
@@ -46,25 +52,52 @@ runs:
         # GOARCH stay in, because those entries are a different build rather
         # than an older generation.
         delete_prefix="go-${KIND}-${ImageOS}-$(go env GOARCH)-"
+        case "$KIND" in
+          race-* | tests-* | lint-* | static-build | fuzz) artifact="${prefix%-}" ;;
+          *) artifact="" ;;
+        esac
         modules_delete_prefix="gomod-${ImageOS}-$(go env GOARCH)-"
         {
           echo "build-dir=$(go env GOCACHE)"
           echo "mod-dir=$(go env GOMODCACHE)"
           echo "prefix=$prefix"
           echo "modules-prefix=$modules_prefix"
+          echo "artifact=$artifact"
         } >> "$GITHUB_OUTPUT"
         {
           echo "GO_BUILD_CACHE_DIR=$(go env GOCACHE)"
           echo "GO_MOD_CACHE_DIR=$(go env GOMODCACHE)"
           echo "GO_CACHE_KEY=${prefix}${GITHUB_SHA}"
+          echo "GO_CACHE_ARTIFACT=${artifact}"
           echo "GO_MODULES_CACHE_KEY=${modules_prefix}${GITHUB_SHA}"
           echo "GO_CACHE_DELETE_PREFIX=${delete_prefix}"
           echo "GO_MODULES_DELETE_PREFIX=${modules_delete_prefix}"
           echo "GO_CACHE_RESTORED_AT=$(date +%s)"
         } >> "$GITHUB_ENV"
 
+    # Bounded, and never a failure: a job without its cache compiles from
+    # scratch. It takes about 20 seconds.
+    - name: Restore the Go build cache main last uploaded
+      id: artifact
+      if: steps.keys.outputs.artifact != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT: ${{ steps.keys.outputs.artifact }}
+        BUILD_DIR: ${{ steps.keys.outputs.build-dir }}
+        SECONDS_ALLOWED: 100
+      run: |
+        if timeout "$SECONDS_ALLOWED" scripts/ops/go-cache-artifact.sh "$ARTIFACT" "$BUILD_DIR"; then
+          echo "restored=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::No $ARTIFACT artifact was restored."
+        fi
+
+    # For a kind kept as an artifact this is only the way to the entry saved
+    # before it was one.
     - name: Restore Go build cache
       id: restore
+      if: steps.artifact.outputs.restored != 'true'
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.keys.outputs.build-dir }}

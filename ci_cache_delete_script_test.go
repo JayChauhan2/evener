@@ -147,6 +147,14 @@ func TestCacheDeleteScriptAgainstStubGH(t *testing.T) {
 			t.Fatalf("deleted %v on an exact hit\n%s", ids, out)
 		}
 	})
+	t.Run("a kind kept as an artifact keeps its last entry", func(t *testing.T) {
+		vars := maps.Clone(base)
+		vars["GO_CACHE_ARTIFACT"] = "go-tests-root-ubuntu24-amd64-go1.0"
+		out, calls := runCacheDeleteScript(t, script, vars)
+		if got, want := strings.Join(deletedIDs(calls), ","), "21"; got != want {
+			t.Fatalf("deleted %q, want %q\n%s", got, want, out)
+		}
+	})
 	t.Run("no prefix deletes nothing", func(t *testing.T) {
 		out, calls := runCacheDeleteScript(t, script, map[string]string{
 			"MODULES":         "true",

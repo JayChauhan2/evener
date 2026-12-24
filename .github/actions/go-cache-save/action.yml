@@ -1,15 +1,16 @@
 name: Save Go caches
 description: >-
-  On a push to main, delete the entry each save supersedes and then save the
-  Go build cache under the key go-cache-restore chose, and with `modules` the
-  shared module cache too. Everywhere else it does nothing: a pull request's
+  On a push to main, save the Go build cache where go-cache-restore looks for
+  it: a large kind as an artifact of the run, any other as a cache entry, after
+  deleting the entry it supersedes. With `modules` save the shared module cache
+  as an entry too. Everywhere else it does nothing: a pull request's
   saves are readable only by that pull request's branch and would crowd
   main's entries out of the repository's 10GB limit. A re-run whose restore
   hit this commit's key exactly also skips that save. Put it after the job's
   last Go build or test step, conditioned on !cancelled() and given the job's
   status as job-status, so a failing step cannot leave the lane building cold
-  on every later run. Deleting needs the calling job's actions: write
-  permission; the delete is skipped wherever the save is.
+  on every later run. Deleting an entry needs the calling job's actions: write
+  permission; uploading an artifact needs none.
 inputs:
   job-status:
     description: >-
@@ -96,16 +97,45 @@ runs:
           done <<< "$listing"
         }
         # The guards mirror the save steps below, so an exact-hit re-run never
-        # deletes the entry it is itself restoring.
-        if [ "$GO_CACHE_EXACT_HIT" != "true" ]; then
+        # deletes the entry it is itself restoring, and a kind kept as an
+        # artifact leaves its last cache entry to restore until one is uploaded.
+        if [ "$GO_CACHE_EXACT_HIT" != "true" ] && [ -z "$GO_CACHE_ARTIFACT" ]; then
           supersede "$BUILD_PREFIX" "$BUILD_KEY"
         fi
         if [ "$MODULES" = "true" ] && [ "$GO_MODULES_EXACT_HIT" != "true" ]; then
           supersede "$MODULES_PREFIX" "$MODULES_KEY"
         fi
 
+    # For a kind go-cache-restore named an artifact for. Anyone can download an
+    # artifact of this public repository, so only GOCACHE goes in: compiled code
+    # of the repository and its dependencies, and the output of go commands.
+    - name: Pack the Go build cache
+      id: pack
+      if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && env.GO_CACHE_ARTIFACT != '' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        PACKED: ${{ runner.temp }}/go-build-cache.tar.zst
+      run: |
+        set -o pipefail
+        tar -C "$GO_BUILD_CACHE_DIR" -cf - . | zstd -q -T0 -3 -f -o "$PACKED"
+        ls -l "$PACKED"
+
+    # Re-running a job replaces its artifact.
+    - name: Upload the Go build cache
+      if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ env.GO_CACHE_ARTIFACT }}
+        path: ${{ runner.temp }}/go-build-cache.tar.zst
+        compression-level: 0
+        retention-days: 5
+        overwrite: true
+        if-no-files-found: error
+
     - name: Save Go build cache
-      if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && env.GO_CACHE_EXACT_HIT != 'true' }}
+      if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && env.GO_CACHE_EXACT_HIT != 'true' && env.GO_CACHE_ARTIFACT == '' }}
       uses: actions/cache/save@v6
       with:
         path: ${{ env.GO_BUILD_CACHE_DIR }}
