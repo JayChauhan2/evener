@@ -6,9 +6,9 @@ usage() {
   cat <<'EOF'
 Usage: ios/scripts/test-ci-simulator.sh RESULT_NAME -only-testing:TARGET[/CLASS[/TEST]] ...
 
-Builds the scheme's test targets, then runs the selection on a new iPhone Duo.
-Prints how long each took, starting the simulator counting as part of the run,
-then the result of each test. Run from the repository root after generating the Swift project.
+Builds the scheme's test targets, starts a new iPhone Duo and runs the
+selection on it. Prints how long each of the three took, then the result of
+each test. Run from the repository root after generating the Swift project.
 Results and full logs go to ios/build/logs/.
 EOF
 }
@@ -53,16 +53,17 @@ xcodebuild -project ios/Evener.xcodeproj -scheme Evener -configuration Debug \
 sed -n '/^Build Timing Summary/,$p' "$build_log"
 took "Building the test targets"
 
-# xcodebuild starts the simulator, and only now. A simulator's first start
-# keeps every core of a CI runner busy for many minutes: a compiler beside it
-# takes several times as long, and an xcodebuild launched after it takes
-# minutes just to load.
+# Only now: a starting simulator takes the cores the compiler needs, and the
+# two together take longer than one after the other.
+xcrun simctl bootstatus "$device" -b >"ios/build/logs/$result-boot.log"
+took "Starting the simulator"
+
 status=0
 xcodebuild -xctestrun "$(ls "$derived"/Build/Products/*.xctestrun)" \
   -destination "platform=iOS Simulator,id=$device" \
   -resultBundlePath "ios/build/logs/$result.xcresult" \
   -parallel-testing-enabled NO "$@" test-without-building >"$test_log" 2>&1 || status=$?
-took "Starting the simulator and running the tests"
+took "Running the tests"
 
 results="$(grep -E "^Test Case .* (passed|failed) |(✔|✘) Test .* (passed|failed) after |✘ Test .* recorded an issue |error:" "$test_log" || true)"
 echo "$results"
