@@ -4,37 +4,30 @@ on:
 permissions:
   contents: read
 jobs:
-  clean:
+  hub:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REF: refs/heads/claude/quirky-brown-xlcgxs
+    timeout-minutes: 15
     steps:
-      - name: Delete this branch's own iPhone build trees
-        run: |
-          set -euo pipefail
-          list() {
-            gh cache list --repo "$GITHUB_REPOSITORY" --ref "$REF" --key ios-deriveddata- --limit 100 \
-              --json id,ref,key,sizeInBytes --jq '.[] | "\(.id) \(.ref) \(.key) \(.sizeInBytes)"'
-          }
-          list > before; cat before
-          while read -r id ref key _; do
-            [[ "$ref" == "$REF" && "$key" == ios-deriveddata-* ]] || continue
-            gh cache delete "$id" --repo "$GITHUB_REPOSITORY"
-          done < before
-          echo "left:"; list
-          gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
+      - run: |
+          nproc
+          time go mod download
+          time CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o hub/evener ./cmd/evener
+          ls -la hub; time zstd -q -T0 hub/evener -o hub/evener.zst; ls -la hub
   probe:
     runs-on: xcode-27
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        name: [sim-base-session, sim-base-views, sim-quiet-session, sim-dyld-session, sim-settled-session, sim-unwaited-session, sim-cas, archive-cas]
-    name: ${{ matrix.name }}
+        name: [base, singlefile, onone, nodsym]
+    name: archive ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
