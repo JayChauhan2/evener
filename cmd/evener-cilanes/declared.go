@@ -53,8 +53,11 @@ func (d *Declared) SkippedLanes(pkgDir, file string) []string {
 // plan plans a change to file alone. A package's sources share one plan, and
 // so do its tests, unless something but their package tells them apart.
 func (d *Declared) plan(file string) plan {
+	if p, ok := d.plans[file]; ok {
+		return p
+	}
 	class := file
-	if dir, ok := d.ws.packageSource(file); ok && !steersEveryLane(file) && typeScriptTreeOf(file) == "" && !d.ws.goReadByTypeScript[file] {
+	if dir, ok := d.ws.packageSource(file); ok && !d.namedAlone(file) {
 		class = dir + "/*.go"
 		if strings.HasSuffix(file, "_test.go") {
 			class = dir + "/*_test.go"
@@ -65,5 +68,16 @@ func (d *Declared) plan(file string) plan {
 		p = planLanes(d.ws, []string{file})
 		d.plans[class] = p
 	}
+	d.plans[file] = p
 	return p
+}
+
+// namedAlone reports whether the planner has a rule for the Go file itself,
+// so its plan may differ from its package's other files.
+func (d *Declared) namedAlone(file string) bool {
+	if steersEveryLane(file) || typeScriptTreeOf(file) != "" || d.ws.goReadByTypeScript[file] {
+		return true
+	}
+	build, test := d.ws.readersOf(file)
+	return len(build)+len(test) > 0
 }
