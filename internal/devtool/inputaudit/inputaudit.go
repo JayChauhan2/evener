@@ -88,8 +88,8 @@ type Observation struct {
 	Network []string `json:"network,omitempty"`
 	// Env are the variables the test process read through package os.
 	Env []string `json:"env,omitempty"`
-	// Unplaced counts relative paths the trace could not resolve.
-	Unplaced int `json:"unplaced,omitempty"`
+	// Unplaced are relative paths the trace could not resolve.
+	Unplaced []string `json:"unplaced,omitempty"`
 }
 
 // New prepares to audit the checkout at repo. scratch is a directory the
@@ -490,7 +490,7 @@ func (a *Auditor) place(o *Observation, seen *trace, home string) {
 	}
 	slices.Sort(o.Programs)
 	o.Network = slices.Sorted(maps.Keys(seen.Network))
-	o.Unplaced = seen.Unplaced
+	o.Unplaced = slices.Sorted(maps.Keys(seen.Unplaced))
 }
 
 func within(name string, dirs []string) (string, bool) {
