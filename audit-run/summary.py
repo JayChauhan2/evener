@@ -90,7 +90,7 @@ outside = collections.Counter(re.sub(r"\d{3,}", "N", p) for o in runs for p, how
 section("outside the repository, read or asked about", [f"{p} {n}" for p, n in outside.most_common(150)])
 programs = collections.Counter(re.sub(r"\d{3,}", "N", p) for o in runs for p in o.get("programs") or [])
 section("programs", [" ".join(f"{p}({n})" for p, n in programs.most_common(150))])
-section("environment names", [" ".join(sorted({e for o in runs for e in o.get("env") or []}))])
+section("environment", [f"{len({e for o in runs for e in o.get('env') or []})} variables looked up, names in the artifact only"])
 git = collections.Counter(re.sub(r"[0-9a-f]{2}/[0-9a-f]{38}", "OBJECT", k) + ":" + kinds(how) for o in runs for k, how in (o.get("git") or {}).items())
 section("git state", [" ".join(f"{k}({n})" for k, n in git.most_common(60))])
 slow = sorted(runs, key=lambda o: -o["seconds"])[:15]
