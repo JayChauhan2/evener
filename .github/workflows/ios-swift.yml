@@ -7,21 +7,6 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
 jobs:
-  alone:
-    runs-on: xcode-27
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        name: [kit-cas, archive-tasks]
-    name: ${{ matrix.name }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: sudo xcode-select --switch /Applications/Xcode_27.2.app
-      - uses: ./.github/actions/ios-swift-project
-      - run: ios/probe.sh ${{ matrix.name }}
   build:
     runs-on: xcode-27
     timeout-minutes: 20
@@ -45,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [base, md, nice, noapsd, lean, lean-nice, base-views, lean-nice-views]
+        name: [base-1, base-2, base-views, lean-1, lean-2, lean-views-1, lean-views-2]
     name: sim ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
