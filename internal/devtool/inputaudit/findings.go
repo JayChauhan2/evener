@@ -105,11 +105,15 @@ func (a *Auditor) compiledFindings(ctx context.Context, dir string) ([]Finding, 
 }
 
 // compiled lists the repository files the test binary of the package in dir
-// is built from under the go command's flags.
+// is built from under the go command's flags, with the names of files that
+// would join them if someone added one to a directory it embeds.
 func (a *Auditor) compiled(ctx context.Context, dir string, flags ...string) ([]string, error) {
 	built := []string{"GoFiles", "CgoFiles", "CFiles", "HFiles", "SFiles", "EmbedFiles"}
 	tested := []string{"TestGoFiles", "XTestGoFiles", "TestEmbedFiles", "XTestEmbedFiles"}
-	args := slices.Concat([]string{"list", "-deps", "-test", "-json=Dir," + strings.Join(slices.Concat(built, tested), ",")}, flags, []string{"."})
+	// The patterns a package embeds are listed beside the files they match.
+	patterns := map[string]string{"EmbedFiles": "EmbedPatterns", "TestEmbedFiles": "TestEmbedPatterns", "XTestEmbedFiles": "XTestEmbedPatterns"}
+	fields := strings.Join(slices.Concat([]string{"Dir"}, built, tested, slices.Sorted(maps.Values(patterns))), ",")
+	args := slices.Concat([]string{"list", "-deps", "-test", "-json=" + fields}, flags, []string{"."})
 	out, err := output(ctx, filepath.Join(a.root, filepath.FromSlash(dir)), "go", args...)
 	if err != nil {
 		return nil, err
@@ -133,15 +137,45 @@ func (a *Auditor) compiled(ctx context.Context, dir string, flags ...string) ([]
 			fields = slices.Concat(built, tested)
 		}
 		for _, field := range fields {
-			names, _ := pkg[field].([]any)
-			for _, name := range names {
-				file, _ := name.(string)
+			names := stringList(pkg[field])
+			for _, file := range slices.Concat(names, newEmbeds(stringList(pkg[patterns[field]]), names)) {
 				if rel, err := filepath.Rel(a.root, filepath.Join(pkgDir, file)); err == nil && !filepath.IsAbs(file) {
 					files[filepath.ToSlash(rel)] = true
 				}
 			}
 		}
 	}
+}
+
+func stringList(value any) []string {
+	items, _ := value.([]any)
+	var list []string
+	for _, item := range items {
+		s, _ := item.(string)
+		list = append(list, s)
+	}
+	return list
+}
+
+// newEmbeds are files not there yet, one beside each embedded file, that the
+// patterns would embed. A pattern takes a file it matches and every file under
+// a directory it matches, Go source included.
+func newEmbeds(patterns, embedded []string) []string {
+	added := map[string]bool{}
+	for _, file := range embedded {
+		for _, ext := range []string{"", ".go", path.Ext(file)} {
+			entry := path.Join(path.Dir(file), newEntry+ext)
+			for i, c := range entry + "/" {
+				if c == '/' && slices.ContainsFunc(patterns, func(pattern string) bool {
+					ok, _ := path.Match(strings.TrimPrefix(pattern, "all:"), entry[:i])
+					return ok
+				}) {
+					added[entry] = true
+				}
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(added))
 }
 
 // beforeTests names what a process touches when it runs no test.

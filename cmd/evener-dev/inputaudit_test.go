@@ -1,13 +1,14 @@
 package dev
 
 import (
+	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/devtool/inputaudit"
 	"primeradiant.com/evener/internal/testfs"
 )
 
@@ -21,11 +22,11 @@ func TestInputAuditNeedsAPackage(t *testing.T) {
 // The exit code is what a scheduled run reads: 1 names an undeclared input
 // and the test that read it, 2 says a package was not seen in full.
 func TestInputAuditExitTellsAnUndeclaredInputFromAnUnobservedPackage(t *testing.T) {
-	if _, err := exec.LookPath("strace"); err != nil {
-		if os.Getenv("EVENER_TEST_STRACE_REQUIRED") != "" {
+	if _, err := inputaudit.Tracer(); err != nil {
+		if os.Getenv("EVENER_TEST_STRACE_REQUIRED") != "" && !errors.Is(err, inputaudit.ErrTraced) {
 			t.Fatal(err)
 		}
-		t.Skip("strace is not installed")
+		t.Skip(err)
 	}
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOFLAGS", "")
