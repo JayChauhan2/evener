@@ -1,0 +1,185 @@
+package inputaudit
+
+import (
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
+)
+
+// straceRequiredEnv makes a missing strace a failure instead of a skip. The
+// scheduled audit sets it, since no other runner installs strace.
+const straceRequiredEnv = "EVENER_TEST_STRACE_REQUIRED"
+
+// toyRepo is a checkout shaped like this one for the planner: a root module,
+// and a llm module whose lanes a change to the web frontend skips.
+func toyRepo(t *testing.T, llmTest string) string {
+	t.Helper()
+	root := testfs.CanonicalTempDir(t)
+	for name, content := range map[string]string{
+		"go.work":       "go 1.27.0\n\nuse (\n\t.\n\t./llm\n)\n",
+		"go.mod":        "module toy.test/repo\n\ngo 1.27.0\n",
+		"llm/go.mod":    "module toy.test/repo/llm\n\ngo 1.27.0\n",
+		"llm/llm.go":    "package llm\n",
+		"llm/a_test.go": llmTest,
+		"cmd/evener-hub/frontend/src/undeclared.ts": "export {};\n",
+		"cmd/evener-hub/frontend/src/declared.ts":   "export {};\n",
+	} {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gittest.Run(t, root, "init", "-q")
+	gittest.Run(t, root, "add", "-A")
+	gittest.Run(t, root, "commit", "-q", "-m", "toy")
+	return root
+}
+
+func newAuditor(t *testing.T, root string) *Auditor {
+	t.Helper()
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv("GOWORK", "")
+	a, err := New(t.Context(), root, testfs.CanonicalTempDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// toyTest names one frontend file outright and computes the other's name, so
+// the planner can tie only the first to the package.
+const toyTest = `package llm
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func read(t *testing.T, name string) {
+	if _, err := os.ReadFile(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeclared(t *testing.T) {
+	read(t, filepath.Join("..", "cmd", "evener-hub", "frontend", "src", "declared.ts"))
+}
+
+func TestQuiet(t *testing.T) {}
+
+func TestComputed(t *testing.T) {
+	front := strings.ToLower("FRONT") + "end"
+	read(t, filepath.Join("..", "cmd", "evener-hub", front, "src", strings.Join([]string{"un", "declared", ".ts"}, "")))
+}
+
+func TestSkipped(t *testing.T) { t.Skip() }
+`
+
+const undeclared = "cmd/evener-hub/frontend/src/undeclared.ts"
+
+func files(found []Finding) []string {
+	var names []string
+	for _, f := range found {
+		names = append(names, f.File)
+	}
+	return names
+}
+
+func TestFindingsAreTheTouchedFilesWhoseChangeSkipsALane(t *testing.T) {
+	a := newAuditor(t, toyRepo(t, toyTest))
+	src := "cmd/evener-hub/frontend/src"
+	for _, tc := range []struct {
+		name string
+		repo map[string]string
+		want []string
+	}{
+		{"a named file", map[string]string{src + "/declared.ts": "r"}, nil},
+		{"an unnamed file read", map[string]string{undeclared: "r git"}, []string{undeclared}},
+		{"an unnamed file asked about", map[string]string{undeclared: "s git"}, []string{undeclared}},
+		{"its own source", map[string]string{"llm/llm.go": "r"}, nil},
+		{"a file that runs every lane", map[string]string{"go.mod": "r"}, nil},
+		{"a directory listed", map[string]string{src: "l"}, []string{src + "/" + newEntry, src + "/" + newEntry + ".go"}},
+		{"a directory asked about", map[string]string{src: "s"}, nil},
+		{"a file looked for in vain", map[string]string{src + "/new.ts": "a"}, []string{src + "/new.ts"}},
+		{"a file the run made", map[string]string{src + "/made.ts": "w"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			found := a.findings(&Observation{Package: "llm", Repo: tc.repo})
+			if got := files(found); !slices.Equal(got, tc.want) {
+				t.Fatalf("findings = %q, want %q", got, tc.want)
+			}
+			for _, f := range found {
+				if !slices.Contains(f.SkippedLanes, "tests-parts/nonroot") {
+					t.Errorf("%s: skipped lanes = %q, want the lane that runs llm's tests", f.File, f.SkippedLanes)
+				}
+			}
+		})
+	}
+}
+
+func TestPlaceSortsPathsByWhoOwnsThem(t *testing.T) {
+	a := newAuditor(t, toyRepo(t, toyTest))
+	home := filepath.Join(a.scratch, "run")
+	seen := &trace{By: map[string]string{}, Paths: map[string]touchKind{
+		filepath.Join(a.root, "go.mod"):              didRead | didStat,
+		filepath.Join(a.root, ".git", "index"):       didRead,
+		filepath.Join(home, "tmp", "x"):              didRead,
+		filepath.Join(a.goEnv["GOROOT"], "src", "x"): didRead,
+		"/etc/passwd": didRead,
+	}}
+	o := &Observation{}
+	a.place(o, seen, home)
+	for name, got := range map[string]map[string]string{"go.mod": o.Repo, "index": o.Git, "/etc/passwd": o.Outside} {
+		if keys := slices.Collect(maps.Keys(got)); !slices.Equal(keys, []string{name}) {
+			t.Errorf("paths = %q, want only %s", keys, name)
+		}
+	}
+	if how, _, _ := strings.Cut(o.Repo["go.mod"], " "); how != "rs" {
+		t.Errorf("access = %q", how)
+	}
+}
+
+// The whole audit against a real test binary: a file read through a computed
+// path is found, and pinned on the test that reads it.
+func TestAuditNamesTheTestThatReadsAnUndeclaredFile(t *testing.T) {
+	if _, err := exec.LookPath("strace"); err != nil {
+		if os.Getenv(straceRequiredEnv) != "" {
+			t.Fatal(err)
+		}
+		t.Skip("strace is not installed")
+	}
+	a := newAuditor(t, toyRepo(t, toyTest))
+	var observations []*Observation
+	var findings []Finding
+	err := a.Audit(t.Context(), "llm", GateTests(), false, func(o *Observation, found []Finding) {
+		if o != nil {
+			observations = append(observations, o)
+		}
+		findings = append(findings, found...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(observations) != 1 {
+		t.Fatalf("%d observations, want one process", len(observations))
+	}
+	if o := observations[0]; o.Ran != 3 || !slices.Equal(o.Skipped, []string{"TestSkipped"}) {
+		t.Fatalf("ran %d, skipped %q", o.Ran, o.Skipped)
+	}
+	if len(findings) != 1 || findings[0].File != undeclared || findings[0].Test != "TestComputed" {
+		t.Fatalf("findings = %+v, want %s read by TestComputed", findings, undeclared)
+	}
+}

@@ -1134,6 +1134,30 @@ program written inside a string literal and built by a test, whose imports
 are text. Today the whole-tree tests cover the last case. A miss bounces a
 pull request in the merge queue, which still runs every lane.
 
+**Proving the declared inputs complete.** `make test-input-audit` runs every
+package's gate tests under `strace` and compares what they touch with what the
+classifier ties to them, so a computed path shows up whatever built it. It
+counts a repository file a test or any process it starts reads, asks about, or
+looks for in vain; a name that could be added to a directory it lists; and
+every file the test binary is built from. For each one it asks the classifier
+which lanes a change to that file alone would skip, and fails, naming the file
+and the test, when one of them runs the test. Fix a finding by naming the path
+in the test (a `Join` of literals is enough), not by widening the classifier.
+
+- It needs Linux and `strace`, and runs one package at a time
+  (`AUDIT_PACKAGES="./llm/..."` narrows it), so it belongs on a schedule
+  rather than in the gate. The runner images do not ship `strace`; a job that
+  installs it sets `EVENER_TEST_STRACE_REQUIRED=1` so the audit's own tests
+  fail instead of skipping.
+- What it did not run it did not see: it prints each test the host made skip,
+  and fails when a test fails, since that test stopped short of what it reads.
+- `AUDIT_ARGS="-json FILE"` keeps every observation, with what a file list
+  cannot declare: paths outside the repository, git state, programs run,
+  addresses reached, and variables the test process read. A trace shows
+  neither the clock nor a variable a child process read.
+- `AUDIT_ARGS="-each-test"` runs each top-level test in its own process, which
+  gives per-test inputs.
+
 ## CI Caches
 
 GitHub gives the repository 10GB of Actions cache. Past that it evicts the
@@ -1994,6 +2018,7 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 | `make test-race` | The permanent -race gate across every non-fuzz module. | Data races in the non-fuzz modules surface; frontend is intentionally not duplicated. | Required CI; local diagnostic. | A race-capable Go toolchain and more CPU/memory; WEB=0, AGENT_SHARDS=0 (unless RACE_AGENT_PART splits it) and AGENT_PARALLEL=6 to cap test concurrency under -race's ~10x slowdown, while cmd/evener-hub and cmd/evener stay sharded (12 hub shards, no cost survey: under -race the survey costs as much as the run). RACE_SCOPE defaults to all; CI uses the explicit root scope plus two agent parts and nonagent on separate runners. The two new scopes derive from GO_MODULES; nonroot remains the local aggregate. RACE_ROOT_PART (root scope only) splits the root module across runners: all (default), hub (only cmd/evener-hub's shards), or rest (everything else in the root module). RACE_AGENT_PART (agent scope only) splits the agent module the same way: all (default, one unsharded go test) or k/m, which runs part k of m of 8 equally weighted agent shards, the module's subpackages riding with the last part. | Any race report, test failure, or setup failure is nonzero. |
 | `make vet` | go vet across every non-fuzz workspace module. | go vet diagnostics for every module, independent of the tagged lint floors. | Required CI; local diagnostic. | Deterministic Go analysis; no provider calls. | Any module's vet failure is nonzero. |
 | `make test-timing-budget` | Ratchet per-package test CPU time, with a wall-time backstop, against testing-budget.json. | A timing regression does not silently erode the suite's runtime wins — fail at 1.5x the checked-in CPU budget, warn at 1.1x, fail at 2.5x the wall budget (a package slowed by waiting), plus a per-test ceiling: a test named in the map is compared strictly against its ceiling (a breach is nonzero under CHECK=1 in a CI-shaped environment), while a test named nowhere keeps the flat perTestCeilingSeconds and is warn-only in every mode, CHECK=1 included, so the unnamed backlog cannot red the gate (#4601). The checked-in budget carries the package-cpu-seconds metric marker, so per-package ratios are enforced; the frontend "web" row, which has no CPU measurement, keeps 1.5x/1.1x of its wall budget. A budget file without the marker downgrades every ratio failure to a warning. | Local/on-demand. merge-approval-gate runs the check through --measured over the rows its own ROOT_FULL=1 make test run captured, so enforcing the budget no longer needs a second full test run (issue #144); invoked bare it still measures by running the suite itself. CHECK=1 enforces the ratios; bare invocation only measures and prints them, except for a broken measurement, which is nonzero either way. | Deterministic; no provider calls. Reuses gate-surface-lib.sh, so it measures the same surface ROOT_FULL=1 make test proves. | A broken measurement — go list or go test exiting nonzero, a go list package with no terminal event in the stream, or a Go package that ran tests with no CPU row — is nonzero in every mode, and --bless refuses it. A narrowed bless refreshes the packages it measured and preserves the rest of the file instead of deleting entries it did not measure; a full rebaseline also drops entries go list no longer reports. Under CHECK=1 in a CI-shaped environment a Go package over 1.5x its CPU budget or 2.5x its wall budget is nonzero once the budget file carries the CPU metric marker; while the marker is absent those ratios warn, the "web" row among them. A named per-test ceiling breach is nonzero under CHECK=1; a test named nowhere that is over the flat ceiling is reported but nonzero in no mode. A missing budget file, or one whose packages and wallPackages maps are both empty, always exits zero; a malformed budget file (a top-level value that is not an object, invalid JSON, a packages or wallPackages value that is present but not an object, a package budget value that is not a finite number, a perTestCeilingSeconds that is present but not a finite number, a perTestCeiling that is present but not an object, or a per-test ceiling that is not a finite, float-convertible number including an integer too large to convert) is a broken config and is nonzero in every mode, naming the file and the entry (#4609, #4614, #4618, #4622, #4629). |
+| `make test-input-audit` | Prove by observation that CI lane skipping misses no test input. | Every repository file a gate test reads, lists, asks about or looks for in vain, and every file its binary is built from, is one cmd/evener-cilanes ties to the package: a change to it alone runs every lane that runs the test. | Scheduled CI; local on demand after changing how tests find files or how the planner reads source. Narrow it with AUDIT_PACKAGES="./llm/...". | Linux and strace. Tests this host skips are named as unobserved. | A touched file is undeclared (nonzero, naming the file, the test and the lanes a change would skip), or a package could not be observed. |
 
 ### Other targets
 

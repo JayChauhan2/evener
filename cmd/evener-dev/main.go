@@ -20,6 +20,7 @@ var subcommands = map[string]func(args []string) int{
 	"covstmt":          covstmtMain,
 	"gate-surface":     gateSurfaceMain,
 	"hub-shards":       runHubShards,
+	"input-audit":      inputAuditMain,
 	"list-build-flags": listBuildFlagsMain,
 	"merge-enqueue":    mergeEnqueueMain,
 	"repo-audit":       repoAuditMain,

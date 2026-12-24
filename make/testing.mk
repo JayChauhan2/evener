@@ -1,4 +1,4 @@
-.PHONY: test-web test-web-browser test-hub-integration test-native test-native-bundle native-preflight api-package-preflight test-api-package test test-race check-mermaid-freshness merge-approval-gate vet test-timing-budget test-rebaseline
+.PHONY: test-web test-web-browser test-hub-integration test-native test-native-bundle native-preflight api-package-preflight test-api-package test test-race check-mermaid-freshness merge-approval-gate vet test-timing-budget test-rebaseline test-input-audit
 
 # test-web is the frontend's single gate entry point: typecheck, unit tests,
 # then lint. The three checks are independent readers of the same sources, so
@@ -353,3 +353,23 @@ test-timing-budget:
 ## part of any gate.
 test-rebaseline:
 	@scripts/gate/test-timing-budget.sh --bless $(TIMING_ARGS)
+
+# The audit runs every package's gate tests under strace, one package at a
+# time, so it takes longer than the gate and belongs on a schedule. AUDIT_ARGS
+# passes flags through (-json FILE, -each-test, -run RE).
+AUDIT_PACKAGES ?= $(WORKSPACE_TEST_PATTERNS)
+
+## Prove by observation that CI lane skipping misses no test input.
+## proves: Every repository file a gate test reads, lists, asks about or
+##   looks for in vain, and every file its binary is built from, is one
+##   cmd/evener-cilanes ties to the package: a change to it alone runs every
+##   lane that runs the test.
+## trigger: Scheduled CI; local on demand after changing how tests find files
+##   or how the planner reads source. Narrow it with
+##   AUDIT_PACKAGES="./llm/...".
+## requires: Linux and strace. Tests this host skips are named as unobserved.
+## fails-when: A touched file is undeclared (nonzero, naming the file, the
+##   test and the lanes a change would skip), or a package could not be
+##   observed.
+test-input-audit:
+	@go run ./cmd/evener-dev/bin dev input-audit $(AUDIT_ARGS) $(AUDIT_PACKAGES)
