@@ -376,13 +376,13 @@ func savedBuildCheckout(t *testing.T, artifacts string) (root string, run func(a
 	t.Helper()
 	root = t.TempDir()
 	for _, name := range []string{"saved-build.sh", "build-tree.py"} {
-		data, err := os.ReadFile(filepath.Join("ios/scripts", name))
+		data, err := os.ReadFile("ios/scripts/" + name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		writeTestFile(t, filepath.Join(root, "ios/scripts", name), data, 0o755)
+		writeTestFile(t, filepath.Join(root, "ios", "scripts", name), data, 0o755)
 	}
-	writeTestFile(t, filepath.Join(root, "ios/Packages/EvenerKit/Sources/same.swift"), []byte("1"), 0o644)
+	writeTestFile(t, filepath.Join(root, "ios", "Packages", "EvenerKit", "Sources", "same.swift"), []byte("1"), 0o644)
 	bin := t.TempDir()
 	writeTestFile(t, filepath.Join(bin, "xcodebuild"), []byte("#!/bin/sh\necho 'Xcode 1'\necho 'Build version 1A1'\n"), 0o755)
 	writeTestFile(t, filepath.Join(bin, "gh"), []byte(`#!/usr/bin/env bash
@@ -456,7 +456,7 @@ func TestIOSSavedBuildReachesALaterCheckout(t *testing.T) {
 				root, command := savedBuildCheckout(t, artifacts)
 				writeTestFile(t, filepath.Join(root, path, "output"), []byte(content), 0o644)
 				built := time.Unix(1_700_000_000, 123_456_000)
-				if err := os.Chtimes(filepath.Join(root, "ios/Packages/EvenerKit/Sources/same.swift"), built, built); err != nil {
+				if err := os.Chtimes(filepath.Join(root, "ios", "Packages", "EvenerKit", "Sources", "same.swift"), built, built); err != nil {
 					t.Fatal(err)
 				}
 				out, err := command("pack", kind)
@@ -466,7 +466,7 @@ func TestIOSSavedBuildReachesALaterCheckout(t *testing.T) {
 				if want := "name=ios-build-" + kind + "-image-xcode-1A1\n"; out != want {
 					t.Fatalf("pack printed %q, want %q", out, want)
 				}
-				zipSavedBuild(t, filepath.Join(root, "ios/build/saved-build.tar"), filepath.Join(artifacts, run+".zip"))
+				zipSavedBuild(t, filepath.Join(root, "ios", "build", "saved-build.tar"), filepath.Join(artifacts, run+".zip"))
 			}
 			root, command := savedBuildCheckout(t, artifacts)
 			if _, err := command("restore", kind); err != nil {
@@ -475,7 +475,7 @@ func TestIOSSavedBuildReachesALaterCheckout(t *testing.T) {
 			if got, err := os.ReadFile(filepath.Join(root, path, "output")); err != nil || string(got) != "newest" {
 				t.Errorf("restored %q, %v, want the newest build a push to main saved", got, err)
 			}
-			info, err := os.Stat(filepath.Join(root, "ios/Packages/EvenerKit/Sources/same.swift"))
+			info, err := os.Stat(filepath.Join(root, "ios", "Packages", "EvenerKit", "Sources", "same.swift"))
 			if err != nil {
 				t.Fatal(err)
 			}
