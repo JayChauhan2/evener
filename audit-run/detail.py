@@ -23,6 +23,17 @@ for line in lines:
     print("\t".join(["TOUCHED", o.get("lane") or o.get("package", ""), o.get("test", ""), f"{o['seconds']:.2f}", f"{o['cpu_seconds']:.2f}",
                      "failed" if o.get("failure") else "ran" if o["ran"] else "skipped" if o.get("skipped") else "-", str(files), text]))
 
+for line in open(os.path.join(sys.argv[1], "observations.jsonl"), errors="replace"):
+    o = json.loads(line)
+    peers = sorted({p for p in o.get("network") or [] if not p.startswith("unix") and not p.endswith(" 53") and " port 0" not in p})
+    if peers:
+        print("\t".join(["PEERS", o.get("lane") or o.get("package", ""), o.get("test", ""), ", ".join(peers)]))
+
+for line in open(os.path.join(sys.argv[1], "observations.jsonl"), errors="replace"):
+    o = json.loads(line)
+    if o.get("left"):
+        print("\t".join(["LEFT", o.get("lane") or o.get("package", ""), o.get("test", ""), ", ".join(o["left"])]))
+
 # Every finding in full, one line for each way a file was touched and by whom.
 import re
 for rules in ("engine", "main"):

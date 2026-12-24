@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$BIN" "$OUT"
-          cp audit-run/trace.sh audit-run/summary.py audit-run/detail.py "$BIN/"
+          cp audit-run/trace.sh audit-run/summary.py audit-run/detail.py audit-run/untraced.py "$BIN/"
           go build -o "$BIN/evener-dev-engine" ./cmd/evener-dev/bin
           go build -o "$BIN/check" ./audit-run/check
 
@@ -100,6 +100,10 @@ jobs:
       - name: Files each test touched
         if: always()
         run: python3 "$BIN/detail.py" "$OUT"
+
+      - name: Skipped tests without the tracer
+        if: matrix.cell.kind == 'go'
+        run: python3 "$BIN/untraced.py" "$OUT"
 
       - if: always()
         run: gzip -f "$OUT"/observations.jsonl "$OUT"/package-level.tsv || true
