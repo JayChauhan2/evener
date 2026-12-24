@@ -149,11 +149,12 @@ func TestTraceLeavesOutTouchesNoChangeCanAlter(t *testing.T) {
 func TestTraceTellsTheCommandsEndFromItsChildrens(t *testing.T) {
 	seen := parse(t,
 		`10 execve("/bin/sh", ["sh"], 0x7ff /* 9 vars */) = 0`,
-		`10 clone(child_stack=NULL, flags=SIGCHLD) = 11`,
-		`10 clone(child_stack=NULL, flags=SIGCHLD) = 12`,
+		`10 clone(child_stack=NULL, flags=SIGCHLD <unfinished ...>`,
 		`11 execve("/bin/false", ["false"], 0x7ff /* 9 vars */) = 0`,
-		`12 execve("/bin/sleep", ["sleep", "9"], 0x7ff /* 9 vars */) = 0`,
 		`11 +++ exited with 1 +++`,
+		`10 <... clone resumed>) = 11`,
+		`10 clone(child_stack=NULL, flags=SIGCHLD) = 12`,
+		`12 execve("/bin/sleep", ["sleep", "9"], 0x7ff /* 9 vars */) = 0`,
 		`10 +++ superseded by execve in pid 13 +++`,
 		`10 +++ killed by SIGKILL +++`,
 	)
