@@ -48,8 +48,12 @@ runs whenever a change that starts the workflow also holds a path outside
 workflow. If it breaks pairing, that shows on the next change that runs the
 lane.
 
-Every lane builds from scratch. Each prints how long its compile took apart
-from how long its tests took. The simulator starts only after the build: the
+A push to main builds every lane from scratch and saves what the kit, archive
+and simulator lanes compiled. Every other run starts from the newest of those
+builds and compiles what differs, then runs all of its lane's checks
+([Saved iPhone Builds](../../developing-evener/testing.md#saved-iphone-builds)).
+Each lane prints how long its compile took apart from how long its tests took.
+The simulator starts only after the build: the
 two at once take longer on a runner with three cores than one after the other.
 
 The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)

@@ -1,7 +1,10 @@
 package evener_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -9,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/gittest"
 )
@@ -18,6 +22,7 @@ const iosSwiftWorkflowPath = ".github/workflows/ios-swift.yml"
 type iosLaneLists struct {
 	EveryLane  []string            `json:"every_lane"`
 	NoLane     []string            `json:"no_lane"`
+	SavedBuild []string            `json:"saved_build"`
 	AppSources []string            `json:"app_sources"`
 	Lanes      map[string][]string `json:"lanes"`
 }
@@ -48,12 +53,12 @@ func TestIOSLaneInputsStartTheWorkflow(t *testing.T) {
 		t.Errorf("push paths %v differ from pull_request paths %v", workflow.On.Push.Paths, filter)
 	}
 	lists := readIOSLaneLists(t)
-	entries := slices.Concat(lists.EveryLane, lists.NoLane, lists.AppSources)
+	entries := slices.Concat(lists.EveryLane, lists.NoLane, lists.SavedBuild, lists.AppSources)
 	for _, reads := range lists.Lanes {
 		entries = append(entries, reads...)
 	}
 	for _, entry := range entries {
-		if entry == "app_sources" {
+		if entry == "app_sources" || entry == "saved_build" {
 			continue
 		}
 		info, err := os.Stat(entry)
@@ -110,6 +115,7 @@ func TestIOSLanesRunForWhatTheyRead(t *testing.T) {
 		{"view", []string{"ios/Packages/EvenerUI/Sources/EvenerUI/New.swift"}, []string{"archive", "simulator"}},
 		{"view test", []string{"ios/Packages/EvenerUI/Tests/EvenerViewTests/New.swift"}, []string{"simulator"}},
 		{"recorded frames the kit tests read", []string{"appwire-client/typescript/fixtures/basic-turn.jsonl"}, []string{"kit"}},
+		{"how a saved build is restored", []string{"ios/scripts/saved-build.sh"}, []string{"archive", "kit", "pairing", "simulator"}},
 		{"project", []string{"ios/project.yml"}, []string{"archive", "distribution", "simulator"}},
 		{"release notes", []string{"ios/TestFlight.txt", "ios/README.md"}, nil},
 		{"hub source", []string{"cmd/evener-hub/main.go"}, nil},
@@ -325,5 +331,264 @@ func TestIOSQualificationCoversEveryLane(t *testing.T) {
 				t.Errorf("qualification passes = %t, want %t", got, c.want)
 			}
 		})
+	}
+}
+
+// A lane may start from a saved build only if losing it costs time alone, and
+// only a push to main, which starts from none, may save one.
+func TestIOSSavedBuildsCannotFailALane(t *testing.T) {
+	restored, saved := map[string]bool{}, map[string]string{}
+	for lane, job := range readCacheWorkflow(t, iosSwiftWorkflowPath) {
+		for _, step := range job.Steps {
+			switch {
+			case strings.Contains(step.Run, "saved-build.sh restore"):
+				restored[job.Env["SAVED_BUILD"]] = true
+				if step.If != "github.event_name != 'push'" || !step.ContinueOnError {
+					t.Errorf("%s: restores if %q, continue-on-error %v", lane, step.If, step.ContinueOnError)
+				}
+			case strings.Contains(step.Run, "saved-build.sh pack"):
+				kind := job.Env["SAVED_BUILD"]
+				if saved[kind] != "" {
+					t.Errorf("%s and %s both save %s", lane, saved[kind], kind)
+				}
+				saved[kind] = lane
+				if step.If != "env.SAVES == 'true'" || !strings.HasPrefix(job.Env["SAVES"], "${{ github.event_name == 'push' ") || !step.ContinueOnError {
+					t.Errorf("%s: saves if %q, with SAVES = %q, continue-on-error %v", lane, step.If, job.Env["SAVES"], step.ContinueOnError)
+				}
+			}
+		}
+	}
+	for kind := range restored {
+		if saved[kind] == "" {
+			t.Errorf("no lane saves %q", kind)
+		}
+	}
+	if len(restored) != 3 {
+		t.Errorf("lanes restore %v, want the kit's, the simulator's and the archive's builds", restored)
+	}
+}
+
+// savedBuildCheckout is a repository root holding the shipped scripts and one
+// package source, with stubs for gh and xcodebuild. gh answers as GitHub
+// does: it lists runs by the branch and event asked for, and an artifact zip
+// is whatever the test put in artifacts/ID.zip.
+func savedBuildCheckout(t *testing.T, artifacts string) (root string, run func(args ...string) (string, error)) {
+	t.Helper()
+	root = t.TempDir()
+	for _, name := range []string{"saved-build.sh", "build-tree.py"} {
+		data, err := os.ReadFile(filepath.Join("ios/scripts", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(root, "ios/scripts", name), data, 0o755)
+	}
+	writeTestFile(t, filepath.Join(root, "ios/Packages/EvenerKit/Sources/same.swift"), []byte("1"), 0o644)
+	bin := t.TempDir()
+	writeTestFile(t, filepath.Join(bin, "xcodebuild"), []byte("#!/bin/sh\necho 'Xcode 1'\necho 'Build version 1A1'\n"), 0o755)
+	writeTestFile(t, filepath.Join(bin, "gh"), []byte(`#!/usr/bin/env bash
+set -euo pipefail
+filter=.
+[ "${3:-}" = --jq ] && filter="$4"
+runs='{"workflow_runs":[{"id":9,"event":"pull_request","head_branch":"main"},{"id":8,"event":"push","head_branch":"other"},{"id":3,"event":"push","head_branch":"main"},{"id":2,"event":"push","head_branch":"main"},{"id":1,"event":"push","head_branch":"main"}]}'
+case "$2" in
+  */workflows/ios-swift.yml/runs\?*) jq -r "$filter" <<<"$runs" ;;
+  */runs/*/artifacts\?name=ios-build-*-image-xcode-1A1)
+    id="${2#*/runs/}"; id="${id%%/*}"
+    [ -e "$ARTIFACTS/$id.zip" ] && list="[{\"id\":$id,\"expired\":false}]" || list='[{"id":7,"expired":true}]'
+    jq -r "$filter" <<<"{\"artifacts\":$list}" ;;
+  */artifacts/*/zip) id="${2%/zip}"; cat "$ARTIFACTS/${id##*/}.zip" ;;
+  *) echo "unexpected call: $*" >&2; exit 1 ;;
+esac
+`), 0o755)
+	run = func(args ...string) (string, error) {
+		cmd := exec.Command("ios/scripts/saved-build.sh", args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"ARTIFACTS="+artifacts, "ImageVersion=image", "GITHUB_REPOSITORY=owner/repo")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Logf("saved-build.sh %v: %v\n%s%s", args, err, out, stderr.String())
+		}
+		return string(out), err
+	}
+	return root, run
+}
+
+func zipSavedBuild(t *testing.T, tarPath, zipPath string) {
+	t.Helper()
+	data, err := os.ReadFile(tarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buffer bytes.Buffer
+	archive := zip.NewWriter(&buffer)
+	entry, err := archive.Create("saved-build.tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, zipPath, buffer.Bytes(), 0o644)
+}
+
+func TestIOSSavedBuildReachesALaterCheckout(t *testing.T) {
+	for _, tool := range []string{"jq", "unzip", "python3"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not installed: %v", tool, err)
+		}
+	}
+	for kind, path := range map[string]string{
+		"kit":       "ios/Packages/EvenerKit/.build",
+		"simulator": "ios/build/CompilationCache",
+		"archive":   "ios/build/CompilationCache",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			artifacts := t.TempDir()
+			// Newest first, GitHub lists 9 and 8, which are not pushes to main.
+			// 3 saved nothing, and 1 is older than 2.
+			for run, content := range map[string]string{"9": "pull request", "8": "branch", "2": "newest", "1": "older"} {
+				root, command := savedBuildCheckout(t, artifacts)
+				writeTestFile(t, filepath.Join(root, path, "output"), []byte(content), 0o644)
+				built := time.Unix(1_700_000_000, 123_456_000)
+				if err := os.Chtimes(filepath.Join(root, "ios/Packages/EvenerKit/Sources/same.swift"), built, built); err != nil {
+					t.Fatal(err)
+				}
+				out, err := command("pack", kind)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := "name=ios-build-" + kind + "-image-xcode-1A1\n"; out != want {
+					t.Fatalf("pack printed %q, want %q", out, want)
+				}
+				zipSavedBuild(t, filepath.Join(root, "ios/build/saved-build.tar"), filepath.Join(artifacts, run+".zip"))
+			}
+			root, command := savedBuildCheckout(t, artifacts)
+			if _, err := command("restore", kind); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(root, path, "output")); err != nil || string(got) != "newest" {
+				t.Errorf("restored %q, %v, want the newest build a push to main saved", got, err)
+			}
+			info, err := os.Stat(filepath.Join(root, "ios/Packages/EvenerKit/Sources/same.swift"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dated := info.ModTime().Equal(time.Unix(1_700_000_000, 123_456_000)); dated != (kind == "kit") {
+				t.Errorf("the unchanged source has its recorded time: %v, want that for the kit alone", dated)
+			}
+
+			// The newest is cut short: nothing of it may be left to build on.
+			whole, err := os.ReadFile(filepath.Join(artifacts, "2.zip"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(artifacts, "2.zip"), whole[:len(whole)/2], 0o644)
+			root, command = savedBuildCheckout(t, artifacts)
+			if _, err := command("restore", kind); err == nil {
+				t.Error("restored half an artifact")
+			}
+			if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
+				t.Errorf("a failed restore left %s: %v", path, err)
+			}
+
+			root, command = savedBuildCheckout(t, t.TempDir())
+			if _, err := command("restore", kind); err != nil {
+				t.Errorf("restore without a saved build: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
+				t.Errorf("restored %s from nothing: %v", path, err)
+			}
+		})
+	}
+}
+
+// What a build tool sees after restore: the recorded time on everything that
+// is as it was, and the checkout's own later time on everything else.
+func TestIOSBuildTreeRestoresTimesOfUnchangedSources(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "sources.json")
+	command := func(mode, root string) {
+		t.Helper()
+		if out, err := exec.Command("ios/scripts/build-tree.py", mode, record, root).CombinedOutput(); err != nil {
+			t.Fatalf("build-tree.py %s: %v\n%s", mode, err, out)
+		}
+	}
+	// checkout writes the files and dates the whole tree.
+	checkout := func(files map[string]string, at time.Time) string {
+		t.Helper()
+		root := t.TempDir()
+		for name, content := range files {
+			path := filepath.Join(root, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink("same.swift", filepath.Join(root, "link")); err != nil {
+			t.Fatal(err)
+		}
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.Type()&fs.ModeSymlink != 0 {
+				return err
+			}
+			return os.Chtimes(path, at, at)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+
+	// A fraction of a second must survive: the tools compare it.
+	built := time.Unix(1_700_000_000, 123_456_000)
+	later := built.Add(48 * time.Hour)
+	command("record", checkout(map[string]string{
+		"same.swift":         "1",
+		"changed.swift":      "1",
+		"kept/same.swift":    "1",
+		"grown/same.swift":   "1",
+		"shrunk/same.swift":  "1",
+		"shrunk/gone.swift":  "1",
+		"build/output.o":     "1",
+		"kept/.build/output": "1",
+	}, built))
+	root := checkout(map[string]string{
+		"same.swift":         "1",
+		"changed.swift":      "2",
+		"kept/same.swift":    "1",
+		"grown/same.swift":   "1",
+		"grown/new.swift":    "1",
+		"shrunk/same.swift":  "1",
+		"build/output.o":     "1",
+		"kept/.build/output": "1",
+	}, later)
+	command("restore", root)
+	for path, want := range map[string]time.Time{
+		"same.swift":         built,
+		"kept":               built,
+		"kept/same.swift":    built,
+		"grown/same.swift":   built,
+		"shrunk/same.swift":  built,
+		"changed.swift":      later,
+		"grown":              later,
+		"grown/new.swift":    later,
+		"shrunk":             later,
+		"build/output.o":     later,
+		"kept/.build/output": later,
+	} {
+		info, err := os.Stat(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(want) {
+			t.Errorf("%s is dated %v, want %v", path, info.ModTime(), want)
+		}
 	}
 }

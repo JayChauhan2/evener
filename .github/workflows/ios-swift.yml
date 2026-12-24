@@ -124,6 +124,12 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'kit') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SAVED_BUILD: kit
+      SAVES: ${{ github.event_name == 'push' }}
     steps:
       # Only what ios/ci-lanes.json says the kit reads is checked out, so a
       # test that reads anything else fails here instead of going unrun when
@@ -135,8 +141,34 @@ jobs:
           sparse-checkout: ${{ needs.changes.outputs.kit-reads }}
           sparse-checkout-cone-mode: false
       - *toolchain
+      # Whatever goes wrong here costs time and nothing else: the build after
+      # it then compiles everything. A push to main always does.
+      - &restore_build
+        name: Start from what main last built
+        if: github.event_name != 'push'
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ios/scripts/saved-build.sh restore "$SAVED_BUILD"
       - name: Check client behavior
         run: ios/scripts/test-kit.sh
+      - &pack_build
+        name: Pack this build for the runs after it
+        id: pack
+        if: env.SAVES == 'true'
+        continue-on-error: true
+        run: ios/scripts/saved-build.sh pack "$SAVED_BUILD" >> "$GITHUB_OUTPUT"
+      - &upload_build
+        name: Save this build
+        if: steps.pack.outputs.name
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: ios/build/saved-build.tar
+          if-no-files-found: error
+          retention-days: 7
       - name: Save failed iPhone kit diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -153,6 +185,11 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'pairing') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SAVED_BUILD: kit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -163,6 +200,7 @@ jobs:
         with:
           go-version-file: go.work
           cache: false
+      - *restore_build
       - name: Pair the Swift client and read the Board from the Go hub
         run: ios/scripts/test-live.sh --filter 'AppModelLiveTests/(onlyTheApprovedReceiverCanCollectTheHubCredentialAfterThePairingScreenCloses|theAppModelConnectsAndLoadsTheHubsEmptyBoard)'
       - name: Save failed iPhone pairing diagnostics
@@ -179,12 +217,21 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'archive') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SAVED_BUILD: archive
+      SAVES: ${{ github.event_name == 'push' }}
     steps:
       - *checkout_ios
       - *toolchain
       - uses: ./.github/actions/ios-swift-project
+      - *restore_build
       - name: Archive the iPhone application and share extension
         run: ios/scripts/archive-release.sh
+      - *pack_build
+      - *upload_build
       - name: Save failed iPhone archive diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -199,6 +246,12 @@ jobs:
     if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'simulator') }}
     runs-on: xcode-27
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SAVED_BUILD: simulator
+      SAVES: ${{ github.event_name == 'push' && matrix.part == 'session' }}
     strategy:
       fail-fast: false
       matrix:
@@ -211,8 +264,11 @@ jobs:
       - *checkout_ios
       - *toolchain
       - uses: ./.github/actions/ios-swift-project
+      - *restore_build
       - name: Verify incoming files, the views' logic, and sending from a session in the simulator
         run: ios/scripts/test-ci-simulator.sh ${{ matrix.part }} ${{ matrix.tests }}
+      - *pack_build
+      - *upload_build
       - name: Save failed iPhone simulator diagnostics
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

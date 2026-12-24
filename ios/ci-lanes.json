@@ -19,6 +19,10 @@
     "ios/scripts/ui-test.sh",
     "ios/scripts/vendor-mermaid.sh"
   ],
+  "saved_build": [
+    "ios/scripts/build-tree.py",
+    "ios/scripts/saved-build.sh"
+  ],
   "app_sources": [
     "ios/App/",
     "ios/Config/",
@@ -44,6 +48,7 @@
       "ios/scripts/test-ios-distribution.rb"
     ],
     "kit": [
+      "saved_build",
       "agent/events/payloads.go",
       "agent/testdata/memorycontextwire/",
       "agent/testdata/notificationwire/",
@@ -62,6 +67,7 @@
       "testdata/hubendpoint/"
     ],
     "pairing": [
+      "saved_build",
       "agent/events/payloads.go",
       "go.mod",
       "go.sum",
@@ -75,11 +81,13 @@
     ],
     "archive": [
       "app_sources",
+      "saved_build",
       "ios/scripts/archive-release.sh",
       "ios/scripts/check-distribution-bundles.sh"
     ],
     "simulator": [
       "app_sources",
+      "saved_build",
       "ios/Packages/EvenerUI/Tests/",
       "ios/ShareTests/",
       "ios/UITests/",
