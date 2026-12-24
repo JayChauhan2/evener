@@ -37,7 +37,7 @@ const (
 type trace struct {
 	Paths map[string]touchKind
 	// By names the program that first touched each path and the one that ran
-	// it, as in "git<go" for the git the go command starts.
+	// it, as in "git status<go build" for the git a build starts.
 	By map[string]string
 	// Programs are the files executed.
 	Programs map[string]bool
@@ -51,12 +51,29 @@ type trace struct {
 // creation, directory listing, and the calls that name a network peer.
 const syscalls = "trace=%file,%process,getdents64,fchdir,connect,sendto,sendmsg,sendmmsg"
 
+// Tracer is the strace that can trace from here, or why there is none. A
+// process under a trace cannot start another.
+func Tracer() (string, error) {
+	strace, err := exec.LookPath("strace")
+	if err != nil {
+		return "", fmt.Errorf("tracing needs strace: %w", err)
+	}
+	status, err := os.ReadFile("/proc/self/status")
+	if err == nil && !strings.Contains(string(status), "\nTracerPid:\t0\n") {
+		return "", ErrTraced
+	}
+	return strace, err
+}
+
+// ErrTraced says this process is itself being traced.
+var ErrTraced = errors.New("this process is already traced")
+
 // runTraced runs cmd under strace and reduces what it and its children did. The
 // error is the command's own, or the tracer's when it could not run.
 func runTraced(cmd *exec.Cmd) (*trace, error) {
-	strace, err := exec.LookPath("strace")
+	strace, err := Tracer()
 	if err != nil {
-		return nil, fmt.Errorf("tracing needs strace: %w", err)
+		return nil, err
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -281,6 +298,7 @@ var (
 	inetPeer  = regexp.MustCompile(`sa_family=AF_INET6?,.*?sin6?_port=htons\((\d+)\).*?(?:inet_addr\(|inet_pton\(AF_INET6, )"([^"]+)"`)
 	unixPeer  = regexp.MustCompile(`sa_family=AF_UNIX, sun_path=(@?"(?:[^"\\]|\\.)*")`)
 	cloneFlag = regexp.MustCompile(`flags=([A-Z_|]+)`)
+	execArg   = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 )
 
 func (s *reducer) apply(pid int, c call) {
@@ -373,7 +391,7 @@ func (s *reducer) access(p *process, c call, name string) {
 			s.touch(p, name, didStat)
 			return
 		}
-		p.program, p.parent = path.Base(name), p.program
+		p.program, p.parent = programName(name, c.args), p.program
 		s.Programs[name] = true
 		s.touch(p, name, didRead)
 	case strings.HasPrefix(c.name, "open"):
@@ -393,6 +411,47 @@ func (s *reducer) access(p *process, c call, name string) {
 	}
 }
 
+// programName is the program an exec call starts, with the command for git and
+// go, whose commands depend on different files.
+func programName(file string, args []string) string {
+	name := path.Base(file)
+	if name != "git" && name != "go" || len(args) < 2 {
+		return name
+	}
+	words := execArg.FindAllString(args[1], -1)
+	for i := 1; i < len(words); i++ {
+		word, _ := quoted(words[i])
+		switch {
+		case word == "-C" || word == "-c":
+			i++
+		case !strings.HasPrefix(word, "-"):
+			return name + " " + word
+		}
+	}
+	return name
+}
+
+// changesNothing reports a touch whose answer no change to the file can alter.
+//
+// git status and describe compare the tree with HEAD, for a build's version
+// stamp among others. CI checks out a clean tree, so the files in it never
+// alter the answer. Only what the run itself writes does.
+//
+// The go command looks at every file of a package it loads, but builds with a
+// package's tests only when it tests or vets that package, and then it reads
+// them.
+func changesNothing(program, name string, how touchKind) bool {
+	switch program {
+	case "git status", "git describe":
+		return how&didWrite == 0 && !strings.Contains(name, "/.git/")
+	case "go build", "go install", "go run":
+		return how&didWrite == 0 && strings.HasSuffix(name, "_test.go")
+	case "go test", "go vet":
+		return how == didStat && strings.HasSuffix(name, "_test.go")
+	}
+	return false
+}
+
 // openKind reads an open call's flags: a file created or truncated is the
 // run's own output, and O_PATH or O_DIRECTORY opens a path without its
 // contents. A file opened for both may hold contents the run did not write.
@@ -409,10 +468,7 @@ func openKind(flags string) touchKind {
 }
 
 func (s *reducer) touch(p *process, name string, how touchKind) {
-	// The go command has git compare the whole tree with HEAD, to stamp
-	// "modified" into a binary. CI builds a clean tree, so that answer never
-	// changes with a file.
-	if p.program == "git" && p.parent == "go" && how&(didStat|didList|wasAbsent) == how {
+	if changesNothing(p.program, name, how) {
 		return
 	}
 	was, seen := s.Paths[name]

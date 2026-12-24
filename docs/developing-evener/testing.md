@@ -1139,8 +1139,11 @@ package's gate tests under `strace` and compares what they touch with what the
 classifier ties to them, so a computed path shows up whatever built it. It
 counts a repository file a test or any process it starts reads, asks about, or
 looks for in vain; a name that could be added to a directory it lists; and
-every file the test binary is built from. For each one it asks the classifier
-which lanes a change to that file alone would skip, and fails, naming the file
+every file the test binary is built from, with the names an embed pattern would
+take if someone added them. It leaves out two touches no change can alter: git
+comparing the clean checkout with HEAD, and the go command looking at the test
+files of a package it only builds. For each file the audit asks the classifier
+which lanes a change to it alone would skip, and fails, naming the file
 and the test, when one of them runs the test. Fix a finding by naming the path
 in the test (a `Join` of literals is enough), not by widening the classifier.
 

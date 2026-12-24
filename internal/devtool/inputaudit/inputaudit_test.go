@@ -1,10 +1,10 @@
 package inputaudit
 
 import (
+	"errors"
 	"io"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,11 +20,11 @@ const straceRequiredEnv = "EVENER_TEST_STRACE_REQUIRED"
 
 func needStrace(t *testing.T) {
 	t.Helper()
-	if _, err := exec.LookPath("strace"); err != nil {
-		if os.Getenv(straceRequiredEnv) != "" {
+	if _, err := Tracer(); err != nil {
+		if os.Getenv(straceRequiredEnv) != "" && !errors.Is(err, ErrTraced) {
 			t.Fatal(err)
 		}
-		t.Skip("strace is not installed")
+		t.Skip(err)
 	}
 }
 
@@ -232,5 +232,33 @@ func TestPartsCoverEveryTestOnce(t *testing.T) {
 	slices.Sort(got)
 	if want := []string{"TestComputed", "TestDeclared", "TestQuiet", "TestSkipped"}; !slices.Equal(got, want) {
 		t.Fatalf("tests = %q, want %q", got, want)
+	}
+}
+
+// A file added to an embedded directory changes the binary, and so does a Go
+// file there, although it is source of no package the binary imports.
+func TestCompiledInputsIncludeFilesAnEmbedWouldTake(t *testing.T) {
+	root := toyRepo(t, "package llm\n\nimport (\n\t\"embed\"\n\t\"testing\"\n)\n\n//go:embed all:tree one/*.md\nvar files embed.FS\n\nfunc TestEmbed(t *testing.T) { _ = files }\n")
+	for _, name := range []string{"llm/tree/sub/a.txt", "llm/one/b.md"} {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := newAuditor(t, root)
+	got, err := a.compiled(t.Context(), "llm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"llm/a_test.go", "llm/llm.go",
+		"llm/one/b.md", "llm/one/" + newEntry + ".md",
+		"llm/tree/sub/a.txt", "llm/tree/sub/" + newEntry, "llm/tree/sub/" + newEntry + ".go", "llm/tree/sub/" + newEntry + ".txt",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("compiled = %q\nwant       %q", got, want)
 	}
 }

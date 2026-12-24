@@ -1,6 +1,7 @@
 package inputaudit
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -83,7 +84,7 @@ func TestTraceFollowsWorkingDirectoriesAcrossProcesses(t *testing.T) {
 		"/bin/pkg.test": didRead, "/usr/bin/git": didRead, "/repo/other": didStat, "/repo/moved": didStat,
 		"/repo/pkg/beside": didStat, "/repo/pkg/mine": didStat, "/repo/other/theirs": didStat, "/repo/moved/shared": didStat,
 	})
-	if by := seen.By["/repo/other/theirs"]; by != "git<pkg.test" {
+	if by := seen.By["/repo/other/theirs"]; by != "git ls-files<pkg.test" {
 		t.Errorf("reader = %q", by)
 	}
 }
@@ -105,25 +106,42 @@ func TestTraceFollowsAProgramExecutedFromAThread(t *testing.T) {
 	}
 }
 
-// The go command stamps a build with whether git finds the tree clean, and git
-// asks about every tracked file to say. What a test has git look at counts.
-func TestTraceLeavesOutTheTreeComparisonOfABuildStamp(t *testing.T) {
-	seen := parse(t,
-		`10 execve("/bin/pkg.test", ["pkg.test"], 0x7ff /* 9 vars */) = 0`,
-		`10 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 11`,
-		`11 execve("/go/bin/go", ["go", "build"], 0x7ff /* 9 vars */) = 0`,
-		`11 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 12`,
-		`12 execve("/usr/bin/git", ["git", "status"], 0x7ff /* 9 vars */) = 0`,
-		`12 newfstatat(AT_FDCWD</repo/pkg>, "/repo/stamped", {st_mode=S_IFREG|0644, st_size=0, ...}, 0) = 0`,
-		`12 openat(AT_FDCWD</repo/pkg>, "/repo/.git/HEAD", O_RDONLY) = 3</repo/.git/HEAD>`,
-		`10 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 13`,
-		`13 execve("/usr/bin/git", ["git", "status"], 0x7ff /* 9 vars */) = 0`,
-		`13 newfstatat(AT_FDCWD</repo/pkg>, "/repo/asked", {st_mode=S_IFREG|0644, st_size=0, ...}, 0) = 0`,
-	)
-	wantPaths(t, seen, map[string]touchKind{
-		"/bin/pkg.test": didRead, "/go/bin/go": didRead, "/usr/bin/git": didRead,
-		"/repo/.git/HEAD": didRead, "/repo/asked": didStat,
-	})
+// What a program learns from a file it touches can be nothing: git finds a
+// clean checkout clean, and a build leaves tests out. The same programs asked
+// for something else do depend on the file.
+func TestTraceLeavesOutTouchesNoChangeCanAlter(t *testing.T) {
+	stat := `newfstatat(AT_FDCWD</repo/pkg>, "%s", {st_mode=S_IFREG|0644, st_size=0, ...}, 0) = 0`
+	read := `openat(AT_FDCWD</repo/pkg>, "%s", O_RDONLY) = 3<%[1]s>`
+	write := `openat(AT_FDCWD</repo/pkg>, "%s", O_WRONLY|O_CREAT|O_TRUNC, 0644) = 3<%[1]s>`
+	for _, tc := range []struct {
+		argv, call, file string
+		kept             bool
+	}{
+		{`"git", "-c", "a.b=c", "status", "--porcelain"`, stat, "/repo/a.go", false},
+		{`"git", "--no-optional-locks", "status"`, read, "/repo/.gitignore", false},
+		{`"git", "describe", "--dirty"`, stat, "/repo/a.go", false},
+		{`"git", "status"`, read, "/repo/.git/HEAD", true},
+		{`"git", "ls-files"`, stat, "/repo/a.go", true},
+		{`"git", "diff", "status"`, stat, "/repo/a.go", true},
+		{`"go", "-C", "status", "build"`, read, "/repo/a_test.go", false},
+		{`"go", "build", "./x"`, read, "/repo/a.go", true},
+		{`"go", "build"`, write, "/repo/a_test.go", true},
+		{`"go", "test", "./x"`, stat, "/repo/a_test.go", false},
+		{`"go", "test", "./x"`, read, "/repo/a_test.go", true},
+		{`"go", "list", "-test"`, stat, "/repo/a_test.go", true},
+		{`"other", "status"`, stat, "/repo/a_test.go", true},
+	} {
+		program, _ := quoted(strings.Split(tc.argv, ",")[0])
+		seen := parse(t,
+			`10 execve("/bin/pkg.test", ["pkg.test"], 0x7ff /* 9 vars */) = 0`,
+			`10 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 11`,
+			`11 execve("/bin/`+program+`", [`+tc.argv+`], 0x7ff /* 9 vars */) = 0`,
+			`11 `+fmt.Sprintf(tc.call, tc.file),
+		)
+		if _, kept := seen.Paths[tc.file]; kept != tc.kept {
+			t.Errorf("[%s] touching %s: kept = %v, want %v", tc.argv, tc.file, kept, tc.kept)
+		}
+	}
 }
 
 func TestTraceReportsPeersOutsideLoopback(t *testing.T) {
