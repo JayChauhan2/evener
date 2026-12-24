@@ -7,69 +7,48 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
 jobs:
-  save:
+  build:
     runs-on: xcode-27
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [kit, archive, simulator]
-    name: save ${{ matrix.kind }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - run: sudo xcode-select --switch /Applications/Xcode_27.2.app
       - uses: ./.github/actions/ios-swift-project
-      - run: ios/probe.sh save ${{ matrix.kind }}
-      - id: pack
-        run: ios/scripts/saved-build.sh pack ${{ matrix.kind }} >> "$GITHUB_OUTPUT"
+      - run: ios/probe.sh build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ steps.pack.outputs.name }}
-          path: ios/build/saved-build.tar
-          if-no-files-found: error
+          name: probe-products
+          path: ios/build/products.tar.zst
+          compression-level: 0
           retention-days: 1
-  use:
-    needs: [save]
+  sim:
+    needs: [build]
     runs-on: xcode-27
-    timeout-minutes: 40
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {kind: kit, edit: none}
-          - {kind: kit, edit: core}
-          - {kind: pairing, edit: core}
-          - {kind: archive, edit: none}
-          - {kind: archive, edit: view}
-          - {kind: archive, edit: core}
-          - {kind: simulator, edit: none}
-          - {kind: simulator, edit: view}
-          - {kind: simulator, edit: core}
-    name: use ${{ matrix.kind }} ${{ matrix.edit }}
+        name: [sampled, self-1, self-2, self-views, disabled, disabled-views, jobs, settled]
+    name: sim ${{ matrix.name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - run: sudo xcode-select --switch /Applications/Xcode_27.2.app
-      - if: matrix.kind == 'pairing'
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.work
-          cache: false
-      - uses: ./.github/actions/ios-swift-project
-      - run: ios/probe.sh use ${{ matrix.kind }} ${{ matrix.edit }}
+      - run: gh run download "$GITHUB_RUN_ID" --name probe-products --dir ios/build
+      - run: ios/probe.sh sim-${{ matrix.name }}
   clean:
-    needs: [save, use]
+    needs: [build, sim]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
     steps:
-      - name: Delete this run's own artifacts
+      - name: Delete this run's own artifact
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | "\(.id) \(.name) \(.size_in_bytes)"' \
-            | while read -r id name size; do echo "$name $size"; gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[] | select(.name == "probe-products") | .id' \
+            | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"; done
