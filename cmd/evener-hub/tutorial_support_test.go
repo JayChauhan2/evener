@@ -103,33 +103,8 @@ func TestTutorialChildScratchOwnership(t *testing.T) {
 	if base != filepath.Join(root, "host-temp") {
 		t.Fatalf("child host-temp base not owned: %q", base)
 	}
-	source := filepath.Join(t.TempDir(), "probe.go")
-	const program = `package main
-import ("encoding/json"; "os"; "path/filepath"; "time"; "primeradiant.com/evener/agent/sandbox")
-func must(err error) { if err != nil { panic(err) } }
-func stale() string {
- tmp, err := sandbox.NewSessionTmp(); must(err)
- must(tmp.Retain())
- container := filepath.Dir(tmp.Dir)
- old := time.Now().Add(-48*time.Hour); must(os.Chtimes(container,old,old))
- return container
-}
-func main() {
- base := os.Getenv("EVENER_HOST_TEMP_BASES")
- abandoned := stale()
- must(os.Setenv("EVENER_HOST_TEMP_BASES",os.Args[1]))
- decoy := stale()
- must(os.Setenv("EVENER_HOST_TEMP_BASES",base))
- must(sandbox.SweepCrashedSessionScratch(""))
- _, removed := os.Stat(abandoned); _, survived := os.Stat(decoy)
- tmp, err := sandbox.NewSessionTmp(); must(err); defer tmp.Remove()
- must(json.NewEncoder(os.Stdout).Encode(map[string]any{"allocated":tmp.Dir,"reclaimed":os.IsNotExist(removed),"decoy":survived==nil}))
-}`
-	if err := os.WriteFile(source, []byte(program), 0600); err != nil {
-		t.Fatal(err)
-	}
 	binary := filepath.Join(t.TempDir(), "probe")
-	build := exec.Command("go", "build", "-o", binary, source)
+	build := exec.Command("go", "build", "-o", binary, "./testdata/scratchprobe")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build scratch probe: %v: %s", err, output)
 	}

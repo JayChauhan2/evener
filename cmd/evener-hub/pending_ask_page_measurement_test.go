@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,17 +251,12 @@ type pendingAskMeasurementEndpoint struct{ SessionID, TurnID, URL string }
 func startPendingAskMeasurementDaemons(t *testing.T, workingDir, stateDir string) []pendingAskMeasurementEndpoint {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "pending-ask-server.test")
-	args := []string{"test", "-c", "-o", binary}
+	race := false
 	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range info.Settings {
-			if setting.Key == "-race" && setting.Value == "true" {
-				args = append(args, "-race")
-			}
-		}
+		race = slices.Contains(info.Settings, debug.BuildSetting{Key: "-race", Value: "true"})
 	}
-	args = append(args, "./server")
-	t.Logf("finite daemon fixture build arguments: %v", args)
-	build := exec.CommandContext(t.Context(), "go", args...)
+	build := exec.CommandContext(t.Context(), "go", "test", "-c", "-o", binary, "-race="+strconv.FormatBool(race), "./server")
+	t.Logf("finite daemon fixture build: %v", build.Args)
 	build.Dir = filepath.Join("..", "..")
 	build.Env = append(os.Environ(), "GOMAXPROCS=2", "GOFLAGS=-p=2")
 	if output, err := build.CombinedOutput(); err != nil {

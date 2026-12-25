@@ -78,15 +78,11 @@ func dailyStack(t *testing.T, web bool) (*fakellm.Server, hubStack, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(provider.Close)
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var bin string
 	if web {
-		bin = settingsUIControllerBinary(t, repo)
+		bin = settingsUIControllerBinary(t, repoRootForTestMain())
 	} else {
-		bin = filepath.Join(liveStackBinaries(t, repo), "evener")
+		bin = filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
 	}
 	config := tutorialProviderConfig(provider.BaseURL())
 	stack := startHubStackWithOptions(t, config, "fake/"+fakellm.ModelID, bin, hubStackOptions{ChildEnv: tutorialChildEnvironment(t, tutorialOwnedRoot(t))})

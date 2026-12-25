@@ -174,11 +174,7 @@ func runReceiptCLI(t *testing.T, candidateDir string) {
 		t.Fatal(err)
 	}
 	defer provider.Close()
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(liveStackBinaries(t, repo), "evener")
+	bin := filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
 	root := tutorialOwnedRoot(t)
 	env := tutorialChildEnvironment(t, root)
 	stack := startHubStackWithOptions(t, tutorialProviderConfig(provider.BaseURL()), "fake/"+fakellm.ModelID, bin, hubStackOptions{ChildEnv: env})
@@ -406,11 +402,7 @@ func runReceiptWeb(t *testing.T, candidateDir string) {
 		t.Fatal(err)
 	}
 	defer provider.Close()
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := settingsUIControllerBinary(t, repo)
+	bin := settingsUIControllerBinary(t, repoRootForTestMain())
 	root := tutorialOwnedRoot(t)
 	// Ollama is keyless and otherwise probes an ambient localhost service.
 	// Redirect its discovery to the owned fake HTTP server, then hide its models.

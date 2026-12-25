@@ -291,28 +291,26 @@ func checkExtensionOutcome(root, beforeHash, workspaceHash, sentNonce string) er
 
 func runExtensionsCLI(t *testing.T, out string) {
 	p, providers := configProvider(t)
-	repo, err := filepath.Abs("../..")
+	examples, err := filepath.Abs("../../docs/examples/extensions")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(liveStackBinaries(t, repo), "evener")
+	bin := filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
 	home := tutorialOwnedRoot(t)
 	server := filepath.Join(home, "echo-server")
-	build := exec.Command("go", "build", "-o", server, "./docs/examples/extensions/mcp-server")
-	build.Dir = repo
+	build := exec.Command("go", "build", "-o", server, "../../docs/examples/extensions/mcp-server")
 	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build MCP: %v: %s", err, b)
 	}
 	stack := startHubStackWithOptions(t, providers, "fake/"+fakellm.ModelID, bin, hubStackOptions{ChildEnv: tutorialChildEnvironment(t, home)})
 	env := append(tutorialChildEnvironment(t, home), "EVENER_EXAMPLE_MCP_SERVER="+server)
-	examples := filepath.Join(repo, "docs", "examples", "extensions")
 	var records []commandRecord
 	for _, extensionCopy := range [][2]string{{"skills/change-summary/SKILL.md", "skills/change-summary/SKILL.md"}, {"commands/summarize-change.md", ".evener/commands/summarize-change.md"}, {"mcp.json", ".mcp.json"}} {
 		dst := filepath.Join(stack.workDir, extensionCopy[1])
 		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 			t.Fatal(err)
 		}
-		r := recordCommand(t, repo, env, "cp", filepath.Join("docs", "examples", "extensions", extensionCopy[0]), dst)
+		r := recordCommand(t, repoRootForTestMain(), env, "cp", filepath.Join("docs", "examples", "extensions", extensionCopy[0]), dst)
 		if r.ExitCode != 0 {
 			t.Fatal("copy example failed")
 		}
@@ -418,15 +416,14 @@ for line in open(sys.argv[1]):
 
 func runExtensionsWeb(t *testing.T, out string) {
 	p, providers := configProvider(t)
-	repo, err := filepath.Abs("../..")
+	examples, err := filepath.Abs("../../docs/examples/extensions")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := settingsUIControllerBinary(t, repo)
+	bin := settingsUIControllerBinary(t, repoRootForTestMain())
 	home := tutorialOwnedRoot(t)
 	server := filepath.Join(home, "echo-server")
-	build := exec.Command("go", "build", "-o", server, "./docs/examples/extensions/mcp-server")
-	build.Dir = repo
+	build := exec.Command("go", "build", "-o", server, "../../docs/examples/extensions/mcp-server")
 	if b, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("MCP build: %v: %s", err, b)
 	}
@@ -436,7 +433,6 @@ func runExtensionsWeb(t *testing.T, out string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	examples := filepath.Join(repo, "docs", "examples", "extensions")
 	for _, extensionCopy := range [][2]string{{"skills/change-summary/SKILL.md", "skills/change-summary/SKILL.md"}, {"commands/summarize-change.md", ".evener/commands/summarize-change.md"}, {"mcp.json", ".mcp.json"}} {
 		dst := filepath.Join(stack.workDir, extensionCopy[1])
 		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
@@ -504,11 +500,7 @@ func TestTutorialExtensionMCPFailures(t *testing.T) {
 	for _, kind := range []string{"missing-server", "malformed-config"} {
 		t.Run(kind, func(t *testing.T) {
 			p, providers := configProvider(t)
-			repo, err := filepath.Abs("../..")
-			if err != nil {
-				t.Fatal(err)
-			}
-			bin := filepath.Join(liveStackBinaries(t, repo), "evener")
+			bin := filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
 			home := tutorialOwnedRoot(t)
 			stack := startHubStackWithOptions(t, providers, "fake/"+fakellm.ModelID, bin, hubStackOptions{ChildEnv: tutorialChildEnvironment(t, home)})
 			config := filepath.Join(home, "mcp.json")

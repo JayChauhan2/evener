@@ -654,7 +654,7 @@ func TestSeatbeltLiveGoTestTelemetryDenialIsTheOnlyStderr(t *testing.T) {
 	writeFile(t, filepath.Join(cwd, "probe_test.go"), "package probe\n\nimport \"testing\"\n\nfunc TestProbe(t *testing.T) {}\n")
 
 	sessionTmp := t.TempDir()
-	argv, err := seatbeltWrap([]string{goBin, "test", "./..."}, rp, sessionTmp, cwd)
+	argv, err := seatbeltWrap([]string{goBin, "test", "."}, rp, sessionTmp, cwd)
 	if err != nil {
 		t.Fatalf("seatbeltWrap: %v", err)
 	}
