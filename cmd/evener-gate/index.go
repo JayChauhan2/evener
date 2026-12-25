@@ -59,13 +59,8 @@ type index struct {
 // change what the others mean, and what is missing could be a failure.
 func readIndex(data []byte) (index, error) {
 	var x index
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&x); err != nil {
+	if err := decodeStrictly(data, &x); err != nil {
 		return x, err
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return x, errors.New("more than one JSON value")
 	}
 	if x.Format != indexFormat || x.To.IsZero() {
 		return x, fmt.Errorf("format %d, until %s", x.Format, x.To)
@@ -81,6 +76,18 @@ func readIndex(data []byte) (index, error) {
 		seen[o.Run.ID] = true
 	}
 	return x, nil
+}
+
+func decodeStrictly(data []byte, into any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(into); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("more than one JSON value")
+	}
+	return nil
 }
 
 // latestIndex reads the last index that main left and that can be read, and

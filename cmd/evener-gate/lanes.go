@@ -114,3 +114,6 @@ var gatePackages = []string{"cmd/evener-cilanes", "cmd/evener-gate"}
 // machinery decides which checks run and how, and so could make any check
 // pass. A tree whose machinery is not main's reuses nothing.
 var machinery = append([]string{".github", "Makefile", "make", "scripts"}, gatePackages...)
+
+// gateSources are what the gate's program is built from, and machinery.
+var gateSources = append([]string{"go.mod", "go.sum", "go.work", "go.work.sum"}, machinery...)

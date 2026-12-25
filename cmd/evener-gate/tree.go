@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -30,10 +31,32 @@ type tree struct {
 	paths []string
 	// readBlobs calls each once for every blob id, in order.
 	readBlobs func(ids []string, each func(id string, data []byte) error) error
+	// known is what the rules have read of source files.
+	known knownFacts
+}
+
+// knownFacts are the facts of source files by the id of their content, which
+// is all they depend on. Go and TypeScript source have rules of their own.
+type knownFacts struct {
+	Go         map[string]sourceFacts `json:"go"`
+	TypeScript map[string]sourceFacts `json:"typescript"`
+}
+
+func readKnownFacts(name string) (knownFacts, error) {
+	var known knownFacts
+	data, err := os.ReadFile(name)
+	if err == nil {
+		err = decodeStrictly(data, &known)
+	}
+	if err == nil && (len(known.Go) == 0 || len(known.TypeScript) == 0) {
+		err = fmt.Errorf("%s: nothing known of Go or TypeScript", name)
+	}
+	return known, err
 }
 
 func newTree(id string, files map[string]treeFile, readBlobs func([]string, func(string, []byte) error) error) *tree {
-	return &tree{id: id, files: files, paths: slices.Sorted(maps.Keys(files)), readBlobs: readBlobs}
+	known := knownFacts{map[string]sourceFacts{}, map[string]sourceFacts{}}
+	return &tree{id: id, files: files, paths: slices.Sorted(maps.Keys(files)), readBlobs: readBlobs, known: known}
 }
 
 // readGitTree lists the tree of rev, a commit or a tree, in repo.
@@ -147,13 +170,14 @@ type sourceFacts struct {
 // A sourceReader reads the facts of one kind of source file.
 type sourceReader func(data []byte) (sourceFacts, error)
 
-// facts reads the named files, by name, parsing on every core.
-func (t *tree) facts(read sourceReader, names []string) (map[string]sourceFacts, error) {
-	blobs := make([]string, 0, len(names))
+// facts reads the named files that are not yet known, parsing on every core,
+// and returns them all by name.
+func (t *tree) facts(read sourceReader, known map[string]sourceFacts, names []string) (map[string]sourceFacts, error) {
+	var blobs []string
 	namesOf := map[string][]string{}
 	for _, name := range names {
 		blob := t.files[name].blob
-		if namesOf[blob] == nil {
+		if _, ok := known[blob]; !ok && namesOf[blob] == nil {
 			blobs = append(blobs, blob)
 		}
 		namesOf[blob] = append(namesOf[blob], name)
@@ -163,7 +187,6 @@ func (t *tree) facts(read sourceReader, names []string) (map[string]sourceFacts,
 		data []byte
 	}
 	sources := make(chan source)
-	found := make(map[string]sourceFacts, len(names))
 	var mu sync.Mutex
 	var errs []error
 	var workers sync.WaitGroup
@@ -172,11 +195,9 @@ func (t *tree) facts(read sourceReader, names []string) (map[string]sourceFacts,
 			for s := range sources {
 				facts, err := read(s.data)
 				mu.Lock()
-				for _, name := range namesOf[s.blob] {
-					if err != nil {
-						errs = append(errs, fmt.Errorf("%s: %w", name, err))
-					}
-					found[name] = facts
+				known[s.blob] = facts
+				if err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", strings.Join(namesOf[s.blob], ", "), err))
 				}
 				mu.Unlock()
 			}
@@ -188,5 +209,9 @@ func (t *tree) facts(read sourceReader, names []string) (map[string]sourceFacts,
 	})
 	close(sources)
 	workers.Wait()
+	found := make(map[string]sourceFacts, len(names))
+	for _, name := range names {
+		found[name] = known[t.files[name].blob]
+	}
 	return found, errors.Join(append(errs, err)...)
 }

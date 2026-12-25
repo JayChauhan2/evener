@@ -33,13 +33,16 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("evener-gate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: evener-gate judge|record [--repo DIR] --verdict FILE [--index FILE]")
+		_, _ = fmt.Fprintln(stderr, "usage: evener-gate judge [--repo DIR | --built-from COMMIT --facts FILE] --verdict FILE")
+		_, _ = fmt.Fprintln(stderr, "       evener-gate record [--repo DIR] --verdict FILE [--index FILE] [--facts FILE]")
 		_, _ = fmt.Fprintln(stderr, "       evener-gate tally --since DURATION")
 		flags.PrintDefaults()
 	}
 	repo := flags.String("repo", ".", "repository root; HEAD is the commit the run checked out")
 	verdictFile := flags.String("verdict", "", "the verdict, which judge writes and record reads")
 	indexFile := flags.String("index", "", "where record writes the next index, in a run on main")
+	builtFrom := flags.String("built-from", "", "the commit on main this program was built from; judge then fetches $GITHUB_SHA itself")
+	facts := flags.String("facts", "", "where record writes what it read of main's source files, for judge --built-from")
 	since := flags.Duration("since", 0, "how far back tally counts")
 	usage := func() int {
 		flags.Usage()
@@ -58,7 +61,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case command == "tally" && *since > 0 && flags.NArg() == 0:
 		err = tallyCommand(hub, now.Add(-*since), now, stdout)
 	case (command == "judge" || command == "record") && *verdictFile != "" && flags.NArg() == 0:
-		job := shadowJob{github: hub, repo: *repo, verdict: *verdictFile, index: *indexFile, now: now}
+		job := shadowJob{github: hub, repo: *repo, builtFrom: *builtFrom, facts: *facts, verdict: *verdictFile, index: *indexFile, now: now}
 		err = job.run(command, stdout)
 	default:
 		return usage()
@@ -80,6 +83,14 @@ func (job shadowJob) run(command string, report io.Writer) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	if command == "judge" && job.builtFrom != "" {
+		// Without what main's run read there is no verdict, and the job falls
+		// back to the program of its own tree.
+		job.repo = ""
+		if job.known, err = readKnownFacts(job.facts); err != nil {
+			return err
+		}
+	}
 	if job.store, err = openStore(job.repo, dir); err != nil {
 		return err
 	}

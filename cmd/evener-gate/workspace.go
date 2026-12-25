@@ -132,7 +132,7 @@ func (ws *workspace) readNamedByTypeScript(t *tree) error {
 			sources = append(sources, file)
 		}
 	}
-	facts, err := t.facts(readTypeScript, sources)
+	facts, err := t.facts(readTypeScript, t.known.TypeScript, sources)
 	if err != nil {
 		return err
 	}
@@ -269,7 +269,7 @@ func loadWorkspace(t *tree) (*workspace, error) {
 			ws.packages[dir] = &goPackage{dir: dir}
 		}
 	}
-	factsOf, err := t.facts(readGo, files)
+	factsOf, err := t.facts(readGo, t.known.Go, files)
 	if err != nil {
 		return nil, err
 	}

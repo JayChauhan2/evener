@@ -1187,8 +1187,9 @@ jobs:
   # skipped because they already passed on the same files, and after the lanes,
   # record sets each decision beside the lane's real result. It decides nothing:
   # no job needs either one, a failure in them fails nothing, and a cancelled run
-  # does not wait for them. On main, record leaves the index of ended runs that
-  # the next judges start from. They leave the caches alone.
+  # does not wait for them. On main, record leaves what the next judges start
+  # from: the index of ended runs, the gate's program, and what it read of main's
+  # files. They leave the caches alone.
   gate-shadow-judge:
     if: ${{ github.event.pull_request.head.repo.fork != true }}
     runs-on: ubuntu-24.04
@@ -1198,14 +1199,54 @@ jobs:
       contents: read
       actions: read
     outputs:
-      verdict: ${{ steps.judge.outputs.verdict }}
+      verdict: ${{ steps.prebuilt.outputs.verdict || steps.judge.outputs.verdict }}
     steps:
+      # The program decides which checks are skipped, so it is only ever taken
+      # from where the index is: a push run of this workflow on this repository's
+      # main, whose commit main holds. It refuses a tree with another gate.
+      - name: Judge this tree with the program that main built
+        id: prebuilt
+        continue-on-error: true
+        timeout-minutes: 5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERDICT: ${{ runner.temp }}/verdict.json
+        run: |
+          cd "$RUNNER_TEMP"
+          api="repos/$GITHUB_REPOSITORY"
+          gh api --jq '.workflow_runs[]
+            | select(.path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "main"
+              and .repository.full_name == env.GITHUB_REPOSITORY and .head_repository.id == .repository.id)
+            | "\(.id) \(.head_sha)"' "$api/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20" > main-runs
+          while read -r run commit; do
+            artifact=$(gh api --jq '[.artifacts[] | select(.expired | not) | .id][0] // empty' "$api/actions/runs/$run/artifacts?name=gate-program")
+            [ -n "$artifact" ] || continue
+            standing=$(gh api --jq .status "$api/compare/$commit...refs/heads/main?per_page=1")
+            case "$standing" in
+            ahead | identical) ;;
+            behind | diverged) continue ;;
+            *) exit 1 ;;
+            esac
+            gh api "$api/actions/artifacts/$artifact/zip" > gate-program.zip
+            unzip -q gate-program.zip -d gate-program
+            chmod +x gate-program/evener-gate
+            gate-program/evener-gate judge --built-from "$commit" --facts gate-program/facts.json --verdict "$VERDICT" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "verdict=$(cat "$VERDICT")" >> "$GITHUB_OUTPUT"
+            exit 0
+          done < main-runs
+          echo "No run on main has left a program." >&2
+          exit 1
+
+      # Without that program the tree's own copy of the gate judges it.
       - uses: actions/checkout@v7
+        if: steps.prebuilt.outcome != 'success'
         continue-on-error: true
         with:
           persist-credentials: false
 
       - uses: actions/setup-go@v7.1.0
+        if: steps.prebuilt.outcome != 'success'
         continue-on-error: true
         with:
           go-version-file: go.work
@@ -1213,6 +1254,7 @@ jobs:
 
       - name: Judge this tree by the results of earlier runs
         id: judge
+        if: steps.prebuilt.outcome != 'success'
         continue-on-error: true
         timeout-minutes: 5
         shell: bash
@@ -1253,7 +1295,8 @@ jobs:
           VERDICT: ${{ needs.gate-shadow-judge.outputs.verdict }}
         run: |
           printf %s "$VERDICT" > "$RUNNER_TEMP/verdict.json"
-          go run ./cmd/evener-gate/bin record --verdict "$RUNNER_TEMP/verdict.json" --index "$RUNNER_TEMP/index.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir "$RUNNER_TEMP/gate-program"
+          go run ./cmd/evener-gate/bin record --verdict "$RUNNER_TEMP/verdict.json" --index "$RUNNER_TEMP/index.json" --facts "$RUNNER_TEMP/gate-program/facts.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -1263,4 +1306,19 @@ jobs:
           path: ${{ runner.temp }}/index.json
           if-no-files-found: ignore
           retention-days: 30
+          overwrite: true
+
+      - name: Build the program for the judges of later runs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/gate-program/evener-gate" ./cmd/evener-gate/bin
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          name: gate-program
+          path: ${{ runner.temp }}/gate-program
+          if-no-files-found: ignore
+          retention-days: 3
           overwrite: true

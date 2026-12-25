@@ -153,7 +153,7 @@ func (g *ledger) verdict(rev string) verdict {
 		runs = append(runs, *o)
 	}
 	a, tip, commits := g.analyze(rev), g.resolve(rev), commitsOf(runs)
-	differ, err := store{g.repo}.changes(tip, commits)
+	differ, err := store{dir: g.repo}.changes(tip, commits)
 	if err != nil {
 		g.t.Fatal(err)
 	}
