@@ -13,8 +13,8 @@ inputs:
     required: true
   modules:
     description: >-
-      "false" in a job that runs go-modules-restore itself, in the background,
-      so that the module cache unpacks beside the build cache.
+      "false" in a job that restores the module cache itself, in the background,
+      so that it unpacks beside the build cache.
     required: false
     default: "true"
 runs:
@@ -66,19 +66,30 @@ runs:
         key: ${{ steps.keys.outputs.prefix }}${{ github.sha }}
         restore-keys: ${{ steps.keys.outputs.prefix }}
 
+    - if: inputs.modules == 'true'
+      uses: ./.github/actions/go-modules-key
+
     - name: Restore Go module cache
+      id: restore-modules
       if: inputs.modules == 'true'
-      uses: ./.github/actions/go-modules-restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ env.GO_MOD_CACHE_DIR }}
+        key: ${{ env.GO_MODULES_CACHE_KEY }}
+        restore-keys: ${{ env.GO_MODULES_PREFIX }}
 
     # A re-run on a main commit whose entry was already saved restores that
     # exact key. go-cache-save then skips that save: actions/cache/save would
     # archive the whole cache only to have the reservation refused and
     # logged, without failing the job.
-    - name: Record an exact build cache hit
+    - name: Record exact cache hits
       shell: bash
       env:
         HIT: ${{ steps.restore.outputs.cache-hit }}
-      run: echo "GO_CACHE_EXACT_HIT=$HIT" >> "$GITHUB_ENV"
+        MODULES_HIT: ${{ steps.restore-modules.outputs.cache-hit }}
+      run: |
+        echo "GO_CACHE_EXACT_HIT=$HIT" >> "$GITHUB_ENV"
+        echo "GO_MODULES_EXACT_HIT=$MODULES_HIT" >> "$GITHUB_ENV"
 
     # go-cache-save keeps only the build cache entries this job used, and
     # Go marks an entry used by refreshing its mtime only when the mtime is

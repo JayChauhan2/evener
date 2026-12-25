@@ -654,8 +654,14 @@ Inside a job, steps that do not need each other run side by side: a step with
 background step before it. What a background step restores, installs or puts into
 the environment reaches only the steps after that wait, and
 `TestBackgroundStepsAreWaitedFor` fails when a command that needs it comes
-first. The split Go lanes unpack the module cache beside the build cache this
-way.
+first. A background step that fails also fails the wait for it, and so the job;
+one that hangs is ended by the job's time limit. The split Go lanes unpack the
+module cache beside the build cache this way.
+
+Two of our own actions (`.github/actions`) that start together may not both use
+an action the job does not name itself: each would download it, into the same
+directory at once. `TestStepsSideBySideDoNotDownloadTheSameAction` fails on such
+a pair.
 
 Every CI job carries a `timeout-minutes` of about three times its slowest green
 run, never under twenty minutes, so a hang ends in tens of minutes rather than
@@ -1219,9 +1225,10 @@ What is cached, and where it is saved:
   push (`go test -exec true` builds every test binary and runs none); what no job
   saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
   both.
-- **Go module cache, one entry for every kind**, `gomod-…`, restored by
-  `.github/actions/go-modules-restore` and saved by `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
-  module the entry lacks downloads it on each run.
+- **Go module cache, one entry for every kind**, `gomod-…`, named by
+  `.github/actions/go-modules-key` and saved by `static-build` alone
+  (go-cache-save's `modules: "true"`). A job that needs a module the entry lacks
+  downloads it on each run.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
   `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
   beside the analysis results, saved by the two lint lanes on main. With both it
