@@ -128,6 +128,9 @@ func TestEveryLaneSaysWhoProvesIt(t *testing.T) {
 				}
 			}
 		}
+		if condition := fmt.Sprint(jobs[l.job]["if"]); strings.Contains(condition, "event_name") && condition != outsideMergeGroups {
+			t.Errorf("%s runs if %s, which the verdict does not know", l.id(), condition)
+		}
 		if len(steps) == 0 || (len(outside) == 0) != (l.provedBy == anyRun) {
 			t.Errorf("%s is proved by %q, and its %d steps look at %q", l.id(), l.provedBy, len(steps), outside)
 		}

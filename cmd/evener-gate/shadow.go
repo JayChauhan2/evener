@@ -138,7 +138,10 @@ func (job shadowJob) judge(v *verdict) error {
 		return err
 	}
 	v.Cost.Gone = gone
-	v.Checks = a.judge(runs, holds, job.now)
+	v.Checks = slices.DeleteFunc(a.judge(runs, holds, job.now), func(c checkVerdict) bool {
+		name, _, _ := strings.Cut(c.Check, "/")
+		return own.Event == "merge_group" && a.jobs[name]["if"] == outsideMergeGroups
+	})
 	return nil
 }
 

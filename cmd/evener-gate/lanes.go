@@ -47,6 +47,9 @@ const (
 	noRun provers = "no run"
 )
 
+// outsideMergeGroups is the condition of a job that merge groups skip.
+const outsideMergeGroups = "${{ !cancelled() && github.event_name != 'merge_group' }}"
+
 func (l lane) id() string {
 	if l.cell == "" {
 		return l.job

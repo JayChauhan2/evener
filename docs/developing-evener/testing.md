@@ -1215,6 +1215,9 @@ git, and nothing from what a run says about itself:
   `timing-budget` on how much of the run was measured and on the event, since a
   merge group only warns. No pass of either is reused, nor one of a lane that does
   not say.
+- **A job that `ci.yml` leaves out of merge groups** is in no merge group's
+  verdict, since nothing would run it there. Its `skipped` result says nothing
+  about the lane, and takes nothing from the run's other results.
 
 A check that both passed and failed on the same files is *disputed* and would
 run, so a retry cannot hide a flake. A check that a run still going has running
