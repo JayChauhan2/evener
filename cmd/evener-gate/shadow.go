@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,13 +24,18 @@ const (
 // shadowJob is one job of the shadow gate: the workflow run it belongs to, the
 // checkout it reads, and the files it hands on.
 type shadowJob struct {
-	github  github
-	runID   int64
-	repo    string
-	store   store
-	verdict string
-	index   string
-	now     time.Time
+	github github
+	runID  int64
+	// repo is the checkout. A judge that main's run built has none: builtFrom
+	// is the commit it was built from, and facts holds what that run had read.
+	repo      string
+	builtFrom string
+	facts     string
+	known     knownFacts
+	store     store
+	verdict   string
+	index     string
+	now       time.Time
 }
 
 // cost is what a job asked of GitHub, and what it had to do without.
@@ -74,52 +81,115 @@ func judgeCommand(job shadowJob, report io.Writer) error {
 	return v.writeReport(report)
 }
 
-func (job shadowJob) judge(v *verdict) error {
-	a, err := analyze(job.repo, "HEAD")
+// readTree finds the commit to judge and begins to read its tree, and returns a
+// function that waits for that to end. A judge that main's run built reads no
+// tree that differs from main's in what the judge was built from: such a tree
+// may have rules this program does not know.
+func (job shadowJob) readTree(v *verdict) (wait func() (*analysis, error), err error) {
+	read := func() (*analysis, error) { return analyze(job.repo, "HEAD") }
+	if job.builtFrom == "" {
+		v.Commit, err = git(job.repo, "rev-parse", "HEAD")
+		v.Commit = strings.TrimSpace(v.Commit)
+	} else {
+		v.Commit = os.Getenv("GITHUB_SHA")
+		if err = job.require(v.Commit, job.builtFrom); err == nil {
+			err = job.requireSame(v.Commit, job.builtFrom, gateSources)
+		}
+		read = func() (*analysis, error) {
+			t, err := job.store.fetchedTree(v.Commit, job.known)
+			if err != nil {
+				return nil, err
+			}
+			return analyzeTree(t)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	var a *analysis
+	var failure error
+	var reading sync.WaitGroup
+	reading.Go(func() { a, failure = read() })
+	return func() (*analysis, error) {
+		reading.Wait()
+		return a, failure
+	}, nil
+}
+
+// require fetches commits without which there is no verdict.
+func (job shadowJob) require(commits ...string) error {
+	gone, err := job.store.fetch(commits)
+	if err == nil && gone != nil {
+		err = refuse(commitsMissing, fmt.Errorf("%s: gone", strings.Join(gone, ", ")))
+	}
+	return err
+}
+
+// requireSame refuses a tree that is not as main's commit has it at the paths.
+func (job shadowJob) requireSame(commit, mains string, paths []string) error {
+	differ, err := job.store.changes(commit, []string{mains})
 	if err != nil {
 		return err
 	}
-	if v.Commit, err = git(job.repo, "rev-parse", "HEAD"); err != nil {
+	if i := slices.IndexFunc(differ[mains], func(c change) bool { return c.isOf(paths) }); i >= 0 {
+		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[mains][i].path))
+	}
+	return nil
+}
+
+func (job shadowJob) judge(v *verdict) error {
+	read, err := job.readTree(v)
+	if err != nil {
 		return err
 	}
-	v.Commit = strings.TrimSpace(v.Commit)
-	if err := job.ask(&v.Cost); err != nil {
+	runs, err := job.otherRuns(v)
+	// Whatever GitHub said, the store must outlast whoever reads it.
+	a, failure := read()
+	if err := cmp.Or(failure, err); err != nil {
 		return err
+	}
+	holds, gone, err := job.store.holding(a, v.Commit, commitsOf(runs))
+	if err != nil {
+		return err
+	}
+	v.Cost.Gone = gone
+	v.Checks = a.judge(runs, holds, job.now)
+	return nil
+}
+
+// otherRuns are the runs whose results may stand for the tree's own.
+func (job shadowJob) otherRuns(v *verdict) ([]observed, error) {
+	if err := job.ask(&v.Cost); err != nil {
+		return nil, err
 	}
 	own, err := job.github.run(job.runID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	v.Attempt = own.RunAttempt
 	if own.RunStartedAt.After(job.now.Add(clockTolerance)) {
-		return refuse(clockDiffers, fmt.Errorf("this run began at %s, and it is %s", own.RunStartedAt, job.now))
+		return nil, refuse(clockDiffers, fmt.Errorf("this run began at %s, and it is %s", own.RunStartedAt, job.now))
 	}
 	x, trusted, err := job.github.latestIndex(&v.Cost)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if gone, err := job.store.fetch([]string{trusted}); err != nil {
-		return err
-	} else if gone != nil {
-		return refuse(commitsMissing, fmt.Errorf("%s, which main tested, is gone", trusted))
+	if err := job.require(trusted); err != nil {
+		return nil, err
 	}
-	differ, err := job.store.changes(v.Commit, []string{trusted})
-	if err != nil {
-		return err
-	}
-	if i := slices.IndexFunc(differ[trusted], change.isMachinery); i >= 0 {
-		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[trusted][i].path))
+	if err := job.requireSame(v.Commit, trusted, machinery); err != nil {
+		return nil, err
 	}
 	listed, err := job.github.runs(job.now.Add(-passLifetime), job.now)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	others := slices.DeleteFunc(slices.Clone(listed), func(run apiRun) bool {
 		return !run.proves(job.github.repository) || run.ID == job.runID
 	})
 	runs, err := job.github.observe(others, x, &v.Cost)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, o := range x.Runs {
 		if o.Run.proves(job.github.repository) && o.Run.ID != job.runID && !slices.ContainsFunc(listed, func(run apiRun) bool { return run.ID == o.Run.ID }) {
@@ -129,17 +199,11 @@ func (job shadowJob) judge(v *verdict) error {
 	if own.RunAttempt > 1 {
 		earlier, err := job.earlierFailures(own, v.Commit)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		runs = append(runs, earlier)
 	}
-	holds, gone, err := job.store.holding(a, v.Commit, commitsOf(runs))
-	if err != nil {
-		return err
-	}
-	v.Cost.Gone = gone
-	v.Checks = a.judge(runs, holds, job.now)
-	return nil
+	return runs, nil
 }
 
 // earlierFailures are the jobs that failed in the earlier attempts of the run
@@ -211,6 +275,9 @@ func recordCommand(job shadowJob, report io.Writer) error {
 	}
 	s := shadow{Run: own.ID, Attempt: own.RunAttempt, Event: own.Event}
 	a, v, failure := job.compare(&s, own)
+	if job.facts != "" && a != nil && own.isMains(job.github.repository) {
+		failure = errors.Join(failure, write(job.facts, a.tree.known))
+	}
 	if err := job.consult(&s, own, a, v); err != nil {
 		if _, err := fmt.Fprintln(report, err); err != nil {
 			return err

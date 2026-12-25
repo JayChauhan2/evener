@@ -258,10 +258,10 @@ func TestChangesAreReadFromGit(t *testing.T) {
 	gittest.Run(t, g.repo, "commit", "-q", "--allow-empty", "-m", "the same files")
 	same := g.resolve("HEAD")
 
-	if none, err := (store{g.repo}).changes(tip, nil); err != nil || len(none) != 0 {
+	if none, err := (store{dir: g.repo}).changes(tip, nil); err != nil || len(none) != 0 {
 		t.Errorf("no commits differ at %v, %v", none, err)
 	}
-	got, err := store{g.repo}.changes(tip, []string{base, middle, same, tip})
+	got, err := store{dir: g.repo}.changes(tip, []string{base, middle, same, tip})
 	if err != nil {
 		t.Fatal(err)
 	}

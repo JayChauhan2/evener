@@ -3,10 +3,12 @@ package gate
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
 )
@@ -15,27 +17,57 @@ var objectID = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // store is a git repository of its own that holds the commits other runs
 // tested, without the contents of their files. It borrows the objects of the
-// checkout, whose own history and settings fetching into it leaves alone.
-type store struct{ dir string }
+// checkout, if there is one, whose own history and settings fetching into it
+// leaves alone.
+type store struct {
+	dir string
+	// fetching keeps two fetches from writing the store's settings at once.
+	fetching *sync.Mutex
+}
 
 func openStore(repo, dir string) (store, error) {
-	s := store{dir}
-	objects, err := git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-	if err != nil {
+	s := store{dir, &sync.Mutex{}}
+	if _, err := git(dir, "init", "-q", "--bare"); err != nil {
 		return s, err
 	}
-	origin, err := git(repo, "remote", "get-url", "origin")
-	if err != nil {
-		return s, err
+	origin := os.Getenv("GITHUB_SERVER_URL") + "/" + os.Getenv("GITHUB_REPOSITORY")
+	if repo != "" {
+		objects, err := git(repo, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+		if err != nil {
+			return s, err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(objects), 0o644); err != nil {
+			return s, err
+		}
+		if origin, err = git(repo, "remote", "get-url", "origin"); err != nil {
+			return s, err
+		}
 	}
-	if _, err := git(repo, "init", "-q", "--bare", dir); err != nil {
-		return s, err
-	}
-	if err := os.WriteFile(filepath.Join(dir, "objects", "info", "alternates"), []byte(objects), 0o644); err != nil {
-		return s, err
-	}
-	_, err = git(dir, "remote", "add", "origin", strings.TrimSpace(origin))
+	_, err := git(dir, "remote", "add", "origin", strings.TrimSpace(origin))
 	return s, err
+}
+
+// fetchedTree is the tree of a commit nobody checked out. The contents that
+// the rules read and known does not cover are fetched together; git would
+// fetch one that this forgot by itself.
+func (s store) fetchedTree(commit string, known knownFacts) (*tree, error) {
+	t, err := readGitTree(s.dir, commit)
+	if err != nil {
+		return nil, err
+	}
+	t.known = known
+	var contents []string
+	for _, name := range t.paths {
+		file, ext := t.files[name], path.Ext(name)
+		_, isKnownGo := known.Go[file.blob]
+		_, isKnownTypeScript := known.TypeScript[file.blob]
+		if ext == ".go" && !isKnownGo || slices.Contains(cilanes.TypeScriptSourceExts, ext) && !isKnownTypeScript ||
+			ext == ".mod" || ext == ".work" || file.mode == linkMode || name == workflowFile {
+			contents = append(contents, file.blob)
+		}
+	}
+	_, err = s.fetch(contents)
+	return t, err
 }
 
 // fetch gets the commits and returns those that GitHub says are gone. One that
@@ -46,7 +78,9 @@ func (s store) fetch(commits []string) (gone []string, err error) {
 	if len(commits) == 0 {
 		return nil, nil
 	}
+	s.fetching.Lock()
 	_, err = fed(s.dir, commits, "git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--depth=1", "--filter=blob:none", "origin", "--stdin")
+	s.fetching.Unlock()
 	if err == nil {
 		return nil, nil
 	}
@@ -150,9 +184,9 @@ func (a *analysis) readersOf(c change) []bool {
 	return lanes
 }
 
-// isMachinery reports whether the path decides which checks run and how.
-func (c change) isMachinery() bool {
-	return slices.ContainsFunc(machinery, func(p string) bool { return cilanes.AtOrUnder(c.path, p) })
+// isOf reports whether the path is one of these or under one.
+func (c change) isOf(paths []string) bool {
+	return slices.ContainsFunc(paths, func(p string) bool { return cilanes.AtOrUnder(c.path, p) })
 }
 
 // commitsOf are the commits the runs tested, those that are known.

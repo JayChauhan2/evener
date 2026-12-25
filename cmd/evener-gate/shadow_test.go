@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 	"primeradiant.com/evener/gittest"
 )
 
-// ghStub stands in for gh: "gh api [--paginate] PATH" prints the file the test
+// ghStub stands in for gh: "gh api [--jq FILTER] PATH" prints the file the test
 // keeps for PATH and logs PATH. The runs created in a period it takes from a
 // file of them all, no more than a thousand, as GitHub does. It fails for a
 // PATH there is no file for, with the message the test gives it.
@@ -35,6 +36,7 @@ if [ "$period" != "$path" ] && [ ! -e "$file" ] && [ -e "$GH_STUB_DIR/answers/ru
 	' "$GH_STUB_DIR/answers/runs"
 fi
 [ -e "$file" ] || cat "$GH_STUB_DIR/failure" >&2
+if [ "$2" = --jq ]; then exec jq -r "$3" "$file"; fi
 cat "$file"
 `
 
@@ -57,7 +59,8 @@ func newGithubStub(t *testing.T) *githubStub {
 		gittest.Run(t, s.repo, "config", setting, "true")
 	}
 	s.failWith(notFound)
-	if err := os.WriteFile(filepath.Join(s.dir, "gh"), []byte(ghStub), 0o755); err != nil {
+	served := filepath.Join(s.dir, "server", ownRepository)
+	if err := errors.Join(os.WriteFile(filepath.Join(s.dir, "gh"), []byte(ghStub), 0o755), os.MkdirAll(filepath.Dir(served), 0o755), os.Symlink(s.repo, served)); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", s.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -76,12 +79,22 @@ func (s *githubStub) failWith(message string) {
 // zipped is an archive that holds each of the contents in a file of its own.
 func zipped(t *testing.T, contents ...[]byte) []byte {
 	t.Helper()
-	var archive bytes.Buffer
-	w := zip.NewWriter(&archive)
+	files := map[string]string{}
 	for i, content := range contents {
-		file, err := w.Create(fmt.Sprintf("%d.json", i))
+		files[fmt.Sprintf("%d.json", i)] = string(content)
+	}
+	return archive(t, files)
+}
+
+// archive holds the files, by name.
+func archive(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	w := zip.NewWriter(&data)
+	for name, content := range files {
+		file, err := w.Create(name)
 		if err == nil {
-			_, err = file.Write(content)
+			_, err = io.WriteString(file, content)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +103,7 @@ func zipped(t *testing.T, contents ...[]byte) []byte {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return archive.Bytes()
+	return data.Bytes()
 }
 
 const (
@@ -187,6 +200,8 @@ type session struct {
 	run      *observed
 	checkout string
 	files    string
+	// builtFrom is the run on main whose program judges, without a checkout.
+	builtFrom *session
 }
 
 func (s *githubStub) session(run *observed) session {
@@ -196,7 +211,7 @@ func (s *githubStub) session(run *observed) session {
 	gittest.Run(s.t, checkout, "remote", "add", "origin", "file://"+s.repo)
 	gittest.Run(s.t, checkout, "fetch", "-q", "--no-tags", "--depth=1", "origin", "+"+run.Commit+":refs/remotes/origin/main")
 	gittest.Run(s.t, checkout, "checkout", "-q", "-B", "main", "refs/remotes/origin/main")
-	return session{s, run, checkout, s.t.TempDir()}
+	return session{s, run, checkout, s.t.TempDir(), nil}
 }
 
 func (s session) command(name string) string {
@@ -213,8 +228,14 @@ func (s session) try(name string) (code int, stdout, stderr string) {
 	s.t.Helper()
 	s.answers()
 	s.t.Setenv("GITHUB_RUN_ID", strconv.FormatInt(s.run.Run.ID, 10))
+	args := []string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index"), "--facts", filepath.Join(s.files, "facts")}
+	if s.builtFrom != nil {
+		s.t.Setenv("GITHUB_SHA", s.run.Commit)
+		s.t.Setenv("GITHUB_SERVER_URL", "file://"+filepath.Join(s.dir, "server"))
+		args = []string{name, "--built-from", s.builtFrom.run.Commit, "--facts", filepath.Join(s.builtFrom.files, "facts"), "--verdict", filepath.Join(s.files, "verdict")}
+	}
 	var out, problem strings.Builder
-	code = Run([]string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index")}, &out, &problem)
+	code = Run(args, &out, &problem)
 	return code, out.String(), problem.String()
 }
 
@@ -442,7 +463,7 @@ func TestATreeWithItsOwnMachineryReusesNothing(t *testing.T) {
 		"scripts/gate/run.sh": true, "cmd/evener-gate/lanes.go": true, "cmd/evener-cilanes/lanes.go": true,
 		"go.mod": false, "cmd/evener-dev/bin/main.go": false, "cmd/evener-gateway/main.go": false, "docs/scripts/run.sh": false,
 	} {
-		if (change{path: file}).isMachinery() != want {
+		if (change{path: file}).isOf(machinery) != want {
 			t.Errorf("%s decides which checks run: want %t", file, want)
 		}
 	}

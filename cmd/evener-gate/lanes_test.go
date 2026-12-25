@@ -22,16 +22,20 @@ var matrixKeys = map[string]string{
 }
 
 type workflowJob struct {
-	If              string   `yaml:"if"`
-	Needs           []string `yaml:"needs"`
-	ContinueOnError bool     `yaml:"continue-on-error"`
-	Steps           []struct {
-		ContinueOnError bool `yaml:"continue-on-error"`
-		With            struct {
-			Name          string `yaml:"name"`
-			RetentionDays int    `yaml:"retention-days"`
-		} `yaml:"with"`
-	} `yaml:"steps"`
+	If              string         `yaml:"if"`
+	Needs           []string       `yaml:"needs"`
+	ContinueOnError bool           `yaml:"continue-on-error"`
+	Steps           []workflowStep `yaml:"steps"`
+}
+
+type workflowStep struct {
+	ID              string `yaml:"id"`
+	Run             string `yaml:"run"`
+	ContinueOnError bool   `yaml:"continue-on-error"`
+	With            struct {
+		Name          string `yaml:"name"`
+		RetentionDays int    `yaml:"retention-days"`
+	} `yaml:"with"`
 }
 
 func readRealWorkflow(t *testing.T) (map[string]workflowJob, map[string]map[string]any) {
