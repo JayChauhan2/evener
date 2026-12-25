@@ -227,25 +227,8 @@ func assertHostPipelineUnrelated(t *testing.T, host *hostSSH, want hostPipelineE
 // while also proving an unrelated listener cannot block selected-owner exit.
 func startHostPipelineRetiredPortHolder(t *testing.T, host *hostSSH, hostDir, goos, goarch, bound string) string {
 	t.Helper()
-	const source = `package main
-import ("net"; "os"; "strconv"; "time")
-func main() {
- deadline := time.Now().Add(10*time.Minute)
- for time.Now().Before(deadline) {
-  listener, err := net.Listen("tcp", os.Args[1])
-  if err != nil { time.Sleep(time.Millisecond); continue }
-  if err := os.WriteFile(os.Args[2], []byte(strconv.Itoa(os.Getpid())), 0600); err != nil { panic(err) }
-  time.Sleep(time.Until(deadline)); listener.Close(); return
- }
- os.Exit(1)
-}
-`
-	dir := t.TempDir()
-	src, binary := filepath.Join(dir, "holder.go"), filepath.Join(dir, "holder")
-	if err := os.WriteFile(src, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	build := exec.Command("go", "build", "-o", binary, src)
+	binary := filepath.Join(t.TempDir(), "holder")
+	build := exec.Command("go", "build", "-o", binary, "./testdata/portholder")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build disposable port holder: %v: %s", err, out)

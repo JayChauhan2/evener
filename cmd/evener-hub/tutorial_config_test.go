@@ -256,11 +256,7 @@ func configScript(parent context.Context, t *testing.T, p *fakellm.Server, first
 
 func runConfigCLI(t *testing.T, out string) {
 	p, providers := configProvider(t)
-	repo, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(liveStackBinaries(t, repo), "evener")
+	bin := filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
 	stack := startHubStackWithOptions(t, providers, "fake/"+fakellm.ModelID, bin, hubStackOptions{ChildEnv: tutorialChildEnvironment(t, tutorialOwnedRoot(t))})
 	env := tutorialChildEnvironment(t, stack.home)
 	if err := os.WriteFile(filepath.Join(stack.workDir, "input.json"), []byte(configInput), 0600); err != nil {

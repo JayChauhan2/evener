@@ -636,10 +636,10 @@ func liveStackBinariesBuild(repoRoot string) {
 			return
 		}
 		liveStackBuild.dir = dir
-		build := exec.Command("go", "build", "-o", filepath.Join(dir, shardrun.PrebuiltBinName), shardrun.PrebuiltBinTarget)
+		build := exec.Command("go", "build", "-o", filepath.Join(dir, shardrun.PrebuiltBinName), "./cmd/evener")
 		build.Dir = repoRoot
 		if out, buildErr := build.CombinedOutput(); buildErr != nil {
-			liveStackBuild.err = fmt.Errorf("build %s: %w\n%s", shardrun.PrebuiltBinTarget, buildErr, out)
+			liveStackBuild.err = fmt.Errorf("build cmd/evener: %w\n%s", buildErr, out)
 		}
 	})
 }
