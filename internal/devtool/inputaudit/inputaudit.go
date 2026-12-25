@@ -56,10 +56,12 @@ func GateTests() Selection {
 }
 
 // Observation is what one run of a package's test binary, or of a lane's
-// command, touched. The maps
-// from path hold how it was touched and by which program: "r" its contents
-// were read, "l" its entries were listed, "s" its existence or metadata was
-// asked for, "a" it was looked for and absent, "w" the run wrote it.
+// command, touched. The maps from path hold how it was touched: "r" its
+// contents were read, "l" its entries were listed, "s" its existence or
+// metadata was asked for, "a" it was looked for and absent, "w" the run wrote
+// it. After a space come the programs that did, separated by ", ", and after a
+// colon how each one did when that is not the whole of it: "rs go list<make:s,
+// llm.test:r".
 type Observation struct {
 	// Lane is set, and Package empty, when a lane's command ran.
 	Lane    string `json:"lane,omitempty"`
@@ -468,7 +470,7 @@ func (a *Auditor) place(o *Observation, seen *trace, home string) {
 	o.Repo, o.Git, o.Outside = map[string]string{}, map[string]string{}, map[string]string{}
 	pinned := []string{home, a.scratch, a.goEnv["GOROOT"], a.goEnv["GOMODCACHE"], a.goEnv["GOCACHE"], a.goEnv["GOPATH"]}
 	for _, name := range slices.Sorted(maps.Keys(seen.Paths)) {
-		how := kindLetters(seen.Paths[name]) + " " + seen.By[name]
+		how := touchNote(seen.Paths[name], seen.By[name])
 		if dir, ok := within(name, a.gitDirs); ok {
 			rel, _ := filepath.Rel(dir, name)
 			o.Git[rel] = how
@@ -500,6 +502,17 @@ func within(name string, dirs []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func touchNote(how touchKind, by map[string]touchKind) string {
+	var programs []string
+	for _, program := range slices.Sorted(maps.Keys(by)) {
+		if by[program] != how {
+			program += ":" + kindLetters(by[program])
+		}
+		programs = append(programs, program)
+	}
+	return kindLetters(how) + " " + strings.Join(programs, ", ")
 }
 
 func kindLetters(how touchKind) string {

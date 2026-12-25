@@ -38,9 +38,10 @@ const (
 // system call, or an environment variable, which no system call reports.
 type trace struct {
 	Paths map[string]touchKind
-	// By names the program that first touched each path and the one that ran
-	// it, as in "git status<go build" for the git a build starts.
-	By map[string]string
+	// By holds, for each path, every program that touched it and how. A
+	// program another one started is named with it, as in "git status<go build"
+	// for the git a build starts.
+	By map[string]map[string]touchKind
 	// Programs are the files executed, and Left the programs of processes the
 	// command left running when it ended.
 	Programs, Left map[string]bool
@@ -124,9 +125,9 @@ func runTraced(cmd *exec.Cmd) (*trace, error) {
 }
 
 // process is the state a thread shares with its process: the working
-// directory, the program it runs, and the program that ran that one.
+// directory, the program it runs, and that program's name in trace.By.
 type process struct {
-	cwd, program, parent string
+	cwd, program, name string
 }
 
 type reducer struct {
@@ -148,7 +149,7 @@ type reducer struct {
 func parseTrace(r io.Reader, dir string, ended func()) (*trace, error) {
 	s := &reducer{
 		trace: &trace{
-			Paths: map[string]touchKind{}, By: map[string]string{},
+			Paths: map[string]touchKind{}, By: map[string]map[string]touchKind{},
 			Programs: map[string]bool{}, Network: map[string]bool{}, Left: map[string]bool{}, Unplaced: map[string]bool{},
 		},
 		procs: map[int]*process{}, pending: map[int]string{},
@@ -442,7 +443,12 @@ func (s *reducer) access(p *process, c call, name string) {
 			s.touch(p, name, didStat)
 			return
 		}
-		p.program, p.parent = programName(name, c.args), p.program
+		startedBy := p.program
+		p.program = programName(name, c.args)
+		p.name = p.program
+		if startedBy != "" {
+			p.name += "<" + startedBy
+		}
 		s.Programs[name] = true
 		s.touch(p, name, didRead)
 	case strings.HasPrefix(c.name, "open"):
@@ -462,14 +468,24 @@ func (s *reducer) access(p *process, c call, name string) {
 	}
 }
 
-// programName is the program an exec call starts, with the command for git and
-// go, whose commands depend on different files.
+// programName is the program an exec call starts, with the command for git, go
+// and evener-dev, whose commands depend on different files. evener-dev goes by
+// that name whatever its binary is called: go run calls it "bin".
 func programName(file string, args []string) string {
 	name := path.Base(file)
-	if name != "git" && name != "go" || len(args) < 2 {
+	if len(args) < 2 {
 		return name
 	}
 	words := execArg.FindAllString(args[1], -1)
+	if len(words) > 2 {
+		if group, _ := quoted(words[1]); group == "dev" {
+			command, _ := quoted(words[2])
+			return "evener-dev " + command
+		}
+	}
+	if name != "git" && name != "go" {
+		return name
+	}
 	for i := 1; i < len(words); i++ {
 		word, _ := quoted(words[i])
 		switch {
@@ -522,17 +538,14 @@ func (s *reducer) touch(p *process, name string, how touchKind) {
 	if changesNothing(p.program, name, how) {
 		return
 	}
-	was, seen := s.Paths[name]
-	if was&didWrite != 0 {
+	if s.Paths[name]&didWrite != 0 {
 		return
 	}
-	s.Paths[name] = was | how
-	if !seen {
-		s.By[name] = p.program
-		if p.parent != "" {
-			s.By[name] += "<" + p.parent
-		}
+	s.Paths[name] |= how
+	if s.By[name] == nil {
+		s.By[name] = map[string]touchKind{}
 	}
+	s.By[name][p.name] |= how
 }
 
 func (s *reducer) peers(args string) {

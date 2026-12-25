@@ -58,5 +58,8 @@ for name in ("tests-root", "tests-nonroot", "hub-integration", "race-hub", "race
     cells.append(base | {"name": f"keys-{name}", "kind": "keys", "keys": "1"})
 base = next(c for c in cells if c["name"] == "tests-nonroot")
 cells.append(base | {"name": "keys-old-tests-nonroot", "kind": "keys", "keys": "0", "subject": OLD})
+# Every traced lane with what each program opened; the lane's exit code is the job's.
+for base in [c for c in cells if c["kind"] == "lane"]:
+    cells.append(base | {"name": f"runner-{base['name']}", "kind": "runner"})
 if __name__ == "__main__":
     print("cells=" + json.dumps([c for c in cells if re.search(sys.argv[1], c["name"])]))

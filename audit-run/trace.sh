@@ -23,6 +23,11 @@ go)
 	timeout 130m $engine "${args[@]}" > "$OUT/engine.out" 2> "$OUT/engine.err"
 	;;
 lane) timeout 130m $engine -lane "$LANE" bash -c "$RUN" > "$OUT/engine.out" 2> "$OUT/engine.err" ;;
+runner)
+	timeout 130m $engine -lane "$LANE" bash -c "$RUN" > "$OUT/engine.out" 2> "$OUT/engine.err"
+	echo "trace exit $?"
+	exec python3 "$BIN/dump.py" "$OUT"
+	;;
 plain) bash -c "$RUN" > "$OUT/engine.out" 2> "$OUT/engine.err" ;;
 esac
 echo "trace exit $?" | tee "$OUT/status"
