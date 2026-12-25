@@ -815,10 +815,18 @@ jobs:
       - uses: ./.github/actions/setup-toolchain
 
       # The Go module cache unpacks while the build cache does. A background
-      # step's results reach the steps after the wait for it.
+      # step's results reach the steps after the wait for it. This restore is not
+      # one of our own actions, because two of those that start together would
+      # each download the action they both use, into one directory.
+      - uses: ./.github/actions/go-modules-key
+
       - name: Restore the Go modules
         background: true
-        uses: ./.github/actions/go-modules-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.GO_MOD_CACHE_DIR }}
+          key: ${{ env.GO_MODULES_CACHE_KEY }}
+          restore-keys: ${{ env.GO_MODULES_PREFIX }}
 
       - uses: ./.github/actions/go-cache-restore
         if: ${{ startsWith(matrix.part, 'hub-') }}
@@ -934,9 +942,15 @@ jobs:
       - uses: ./.github/actions/setup-toolchain
 
       # As in race-root, the two Go caches unpack side by side.
+      - uses: ./.github/actions/go-modules-key
+
       - name: Restore the Go modules
         background: true
-        uses: ./.github/actions/go-modules-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.GO_MOD_CACHE_DIR }}
+          key: ${{ env.GO_MODULES_CACHE_KEY }}
+          restore-keys: ${{ env.GO_MODULES_PREFIX }}
 
       - uses: ./.github/actions/go-cache-restore
         if: ${{ matrix.scope != 'nonagent' }}
@@ -1034,9 +1048,15 @@ jobs:
       - uses: ./.github/actions/setup-toolchain
 
       # As in race-root, the two Go caches unpack side by side.
+      - uses: ./.github/actions/go-modules-key
+
       - name: Restore the Go modules
         background: true
-        uses: ./.github/actions/go-modules-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.GO_MOD_CACHE_DIR }}
+          key: ${{ env.GO_MODULES_CACHE_KEY }}
+          restore-keys: ${{ env.GO_MODULES_PREFIX }}
 
       - name: Prepare enforcing sandbox for root tests
         if: startsWith(matrix.scope, 'root-')
@@ -1185,9 +1205,15 @@ jobs:
       - uses: ./.github/actions/setup-toolchain
 
       # As in race-root, the two Go caches unpack side by side.
+      - uses: ./.github/actions/go-modules-key
+
       - name: Restore the Go modules
         background: true
-        uses: ./.github/actions/go-modules-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.GO_MOD_CACHE_DIR }}
+          key: ${{ env.GO_MODULES_CACHE_KEY }}
+          restore-keys: ${{ env.GO_MODULES_PREFIX }}
 
       - name: Prepare enforcing sandbox
         background: true

@@ -325,13 +325,15 @@ func TestBackgroundStepsAreWaitedFor(t *testing.T) {
 					if !stepRunsInCell(step, cell) {
 						continue
 					}
-					switch step.Uses {
-					case "./.github/actions/go-modules-restore":
+					if step.Background && step.With["key"] == "${{ env.GO_MODULES_CACHE_KEY }}" {
 						modules++
-					case "./.github/actions/go-cache-restore":
-						if step.With["modules"] == "false" {
-							apart++
-						}
+					}
+					if step.Uses == "./.github/actions/go-cache-restore" && step.With["modules"] == "false" {
+						apart++
+					}
+					// The wait fails with the step it waited for, and so the job.
+					if step.ContinueOnError && (step.Background || step.WaitAll.Kind != 0) {
+						t.Errorf("%s: %q lets the job go on after a background step failed", where, cmp.Or(step.Name, step.Uses, "wait-all"))
 					}
 					switch {
 					case step.Background:
@@ -354,6 +356,64 @@ func TestBackgroundStepsAreWaitedFor(t *testing.T) {
 	}
 	if split == 0 {
 		t.Error("no job restores its two Go caches side by side")
+	}
+}
+
+// The runner downloads the actions a job names when the job starts, and those
+// one of our own actions uses when that action starts, unless the job has them
+// already. Two that start together would unpack the same one into the same
+// directory at once, and whichever reads it first finds files missing.
+func TestStepsSideBySideDoNotDownloadTheSameAction(t *testing.T) {
+	repository := func(uses string) string {
+		name, ref, _ := strings.Cut(uses, "@")
+		parts := strings.SplitN(name, "/", 3)
+		return strings.Join(parts[:min(2, len(parts))], "/") + "@" + ref
+	}
+	var downloads func(uses string) []string
+	downloads = func(uses string) []string {
+		var found []string
+		for _, step := range readActionSteps(t, strings.TrimPrefix(uses, "./")+"/action.yml") {
+			switch {
+			case strings.HasPrefix(step.Uses, "./"):
+				found = append(found, downloads(step.Uses)...)
+			case step.Uses != "":
+				found = append(found, repository(step.Uses))
+			}
+		}
+		slices.Sort(found)
+		return slices.Compact(found)
+	}
+	for _, path := range goCacheWorkflows {
+		for name, job := range readCacheWorkflow(t, path) {
+			var named []string
+			for _, step := range job.Steps {
+				if step.Uses != "" && !strings.HasPrefix(step.Uses, "./") {
+					named = append(named, repository(step.Uses))
+				}
+			}
+			for _, cell := range matrixCells(job) {
+				together, by := false, map[string]string{}
+				for _, step := range job.Steps {
+					if !stepRunsInCell(step, cell) {
+						continue
+					}
+					if step.WaitAll.Kind != 0 {
+						together = false
+						clear(by)
+					}
+					together = together || step.Background
+					if !together || !strings.HasPrefix(step.Uses, "./") {
+						continue
+					}
+					for _, action := range downloads(step.Uses) {
+						if other := by[action]; other != "" && !slices.Contains(named, action) {
+							t.Errorf("%s: %s %v runs %s beside %s, and both download %s; name it in the job", path, name, cell, step.Uses, other, action)
+						}
+						by[action] = step.Uses
+					}
+				}
+			}
+		}
 	}
 }
 
@@ -505,7 +565,7 @@ func TestCacheSavesRunAfterAFailedStep(t *testing.T) {
 func TestCompositeActionDescriptionsHoldNoExpressions(t *testing.T) {
 	paths := []string{
 		".github/actions/go-cache-restore/action.yml",
-		".github/actions/go-modules-restore/action.yml",
+		".github/actions/go-modules-key/action.yml",
 		".github/actions/go-cache-save/action.yml",
 		".github/actions/setup-toolchain/action.yml",
 		".github/actions/enforcing-sandbox/action.yml",
@@ -712,8 +772,8 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 	// the Go version: a toolchain bump must retire the old version's entries,
 	// not save beside them.
 	for action, variable := range map[string]string{
-		"go-cache-restore":   "GO_CACHE_DELETE_PREFIX",
-		"go-modules-restore": "GO_MODULES_DELETE_PREFIX",
+		"go-cache-restore": "GO_CACHE_DELETE_PREFIX",
+		"go-modules-key":   "GO_MODULES_DELETE_PREFIX",
 	} {
 		var resolved string
 		for _, step := range readActionSteps(t, ".github/actions/"+action+"/action.yml") {
