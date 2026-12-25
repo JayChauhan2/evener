@@ -106,15 +106,26 @@ func (ws *Workspace) place(file string) []bool {
 	}, buildSeeds, testSeeds)
 }
 
-// compiledIntoGo are the kinds of file, besides Go source, that the go command
+// CompiledIntoGo are the kinds of file, besides Go source, that the go command
 // compiles into the package they lie beside.
-var compiledIntoGo = []string{
+var CompiledIntoGo = []string{
 	".c", ".cc", ".cpp", ".cxx", ".f", ".F", ".for", ".f90", ".h", ".hh", ".hpp", ".hxx", ".m",
 	".s", ".S", ".sx", ".swig", ".swigcxx", ".syso", ".pgo",
 }
 
 func (ws *Workspace) isCompiledIntoGo(file string) bool {
-	return ws.packages[path.Dir(file)] != nil && slices.Contains(compiledIntoGo, path.Ext(file))
+	return ws.packages[path.Dir(file)] != nil && slices.Contains(CompiledIntoGo, path.Ext(file))
+}
+
+// LanesReadingEverything reports which lanes every change runs, whatever it is:
+// those that a file with no other reader reaches.
+func (ws *Workspace) LanesReadingEverything() []bool {
+	return ws.lanesWhere("none", func(l Lane) bool { return l.WholeTree }, nil, nil)
+}
+
+// Embeds reports whether a //go:embed pattern of a package takes the file in.
+func (ws *Workspace) Embeds(file string) bool {
+	return slices.ContainsFunc(ws.embeds, func(e embedPattern) bool { return e.takesIn(file) })
 }
 
 // lanesWhere reports which lanes match, or run or build a package that a

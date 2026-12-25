@@ -44,6 +44,9 @@ func (t *Tree) Has(name string) bool {
 	return i < len(t.paths) && strings.HasPrefix(t.paths[i], name+"/")
 }
 
+// Blob is the id of a file's content, or "" without the file.
+func (t *Tree) Blob(name string) string { return t.files[name].blob }
+
 // ReadTree lists the tree of rev, a commit or a tree, in repo.
 func ReadTree(repo, rev string) (*Tree, error) {
 	entries, err := GitPaths(repo, "ls-tree", "-r", "-z", "--full-tree", "--end-of-options", rev)

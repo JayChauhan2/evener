@@ -1,0 +1,82 @@
+name: Input trace
+
+# Runs the lanes of ci.yml under strace, once a day on main, and fails when one
+# reads a file that no rule of cmd/evener-cilanes/reach counts for it. See "The Daily
+# Input Trace" in docs/developing-evener/testing.md.
+on:
+  schedule:
+    - cron: "41 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The tracer's own tests. Those that need strace run nowhere else. Then the
+  # choice of the lanes to trace.
+  tracer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      jobs: ${{ steps.jobs.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          go-cache-kind: tests-root
+
+      # One test starts a process namespace.
+      - uses: ./.github/actions/enforcing-sandbox
+
+      - name: Install strace
+        run: sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends strace
+
+      - name: Test the tracer
+        env:
+          EVENER_STRACE_TESTS: "1"
+        run: go test ./internal/devtool/filetrace ./cmd/evener-gate
+
+      - name: Choose the lanes
+        id: jobs
+        run: go run ./cmd/evener-gate/bin trace-jobs >> "$GITHUB_OUTPUT"
+
+  # A job's name says which lanes it traced, and the shadow gate reads it there.
+  trace:
+    needs: tracer
+    name: trace / ${{ matrix.lanes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.tracer.outputs.jobs) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # It restores what ci.yml keeps and saves nothing.
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          go-cache-kind: ${{ matrix.go-cache-kind }}
+
+      - uses: ./.github/actions/enforcing-sandbox
+
+      - name: Install strace
+        run: sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends strace
+
+      - name: Install golangci-lint
+        if: startsWith(matrix.lanes, 'lint-')
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          make tools-golangci
+
+      - name: Trace the lanes
+        env:
+          LANES: ${{ matrix.lanes }}
+        run: |
+          go build -o "$RUNNER_TEMP/evener-gate" ./cmd/evener-gate/bin
+          "$RUNNER_TEMP/evener-gate" trace "$LANES"

@@ -9,6 +9,10 @@
 #   SUM  <package> <seconds>          the package's own wall time
 #   CPU  <package> <seconds>          its test binary's (or shards') CPU time
 #
+# It ignores a fifth, which `evener-gate trace` reads:
+#
+#   SKIP <package> <name>             one more for each test that skipped
+#
 # Two producers emit them today and must agree on that shape, so it lives here
 # rather than copied into each: the ratchet's own measurement pass (which runs
 # `go test -json` / vitest itself), and the gate's single measured run

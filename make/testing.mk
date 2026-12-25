@@ -1,5 +1,9 @@
 .PHONY: test-web test-web-browser test-hub-integration test-native test-native-checks test-native-unit test-native-bundle native-preflight api-package-preflight test-api-package test test-race check-mermaid-freshness merge-approval-gate vet test-timing-budget test-rebaseline
 
+# TEST_VERBOSE=-v makes the targets that run go test themselves name each test
+# and say which skipped. The daily input trace reads that.
+TEST_VERBOSE ?=
+
 # test-web is the frontend's single gate entry point: typecheck, unit tests,
 # then lint. The three checks are independent readers of the same sources, so
 # the gate (`evener-dev dev web-checks`, run from the prebuilt evener-dev binary so
@@ -57,7 +61,7 @@ test-hub-integration:
 	if ! printf '%s\n' "$$list" | grep -q '^Test'; then \
 		echo "test-hub-integration: GATE_HUB_INTEGRATION_RUN matched no tests" >&2; exit 1; \
 	fi; \
-	go test ./cmd/evener-hub -run "$$GATE_HUB_INTEGRATION_RUN" -count=1 -timeout 30m
+	go test ./cmd/evener-hub -run "$$GATE_HUB_INTEGRATION_RUN" -count=1 -timeout 30m $(TEST_VERBOSE)
 
 # check:scripts is separate from check because they answer different questions
 # with different resolvers. `tsc --noEmit` reads tsconfig.check.json and proves
