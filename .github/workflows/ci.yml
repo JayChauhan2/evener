@@ -117,7 +117,7 @@ jobs:
         with:
           node-version: "22"
 
-      # The gate itself is Go: make test-web builds and runs evener-dev.
+      # The gate itself is Go: make test-web builds and runs evener-dev-web.
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.work

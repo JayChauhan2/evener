@@ -73,13 +73,13 @@ import "fixture.test/repo/agent/tool"
 
 func main() { tool.Use() }
 `,
-		"cmd/evener-dev/gatebin/main.go": `package main
+		"cmd/evener-dev/webbin/main.go": `package main
 
-import "fixture.test/repo/internal/gatekit"
+import "fixture.test/repo/internal/webgate"
 
-func main() { gatekit.Run() }
+func main() { webgate.Run() }
 `,
-		"internal/gatekit/gatekit.go":         "package gatekit\n\nfunc Run() {}\n",
+		"internal/webgate/webgate.go":         "package webgate\n\nfunc Run() {}\n",
 		"cmd/evener-doctor/doctor.go":         "package doctor\n",
 		"cmd/evener-hub/testdata/fixture.go":  "package fixture\n",
 		"cmd/evener-hub/testdata/fixture.txt": "data\n",
@@ -286,7 +286,7 @@ func TestTestOnlyChangeRunsOnlyItsOwnPackagesLanes(t *testing.T) {
 }
 
 // The browser gate starts its server from the dev binary, so the packages that
-// binary imports reach web-browser. The web unit gate runs on the gate binary
+// binary imports reach web-browser. The web unit gate runs on a binary of its own
 // and is not reached.
 func TestDevBinaryDependencyRunsWebBrowser(t *testing.T) {
 	requireRuns(t, planFixture(t, "agent/tool/tool.go"), slices.Concat([]string{
@@ -296,10 +296,10 @@ func TestDevBinaryDependencyRunsWebBrowser(t *testing.T) {
 	}, agentTestLanes, agentRaceLanes, restPartLanes, goSourceLanes)...)
 }
 
-// The web unit gate runs on the gate binary, so the packages it imports reach
-// the web-unit lane.
-func TestGateBinaryDependencyRunsWebUnit(t *testing.T) {
-	requireRuns(t, planFixture(t, "internal/gatekit/gatekit.go"), slices.Concat([]string{
+// The web unit gate runs on the web gate binary, so the packages it imports
+// reach the web-unit lane.
+func TestWebGateBinaryDependencyRunsWebUnit(t *testing.T) {
+	requireRuns(t, planFixture(t, "internal/webgate/webgate.go"), slices.Concat([]string{
 		"fuzz-parts/agent",
 		"fuzz-parts/others",
 		"web-unit",

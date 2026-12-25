@@ -1,6 +1,6 @@
 //go:build !linux && !darwin
 
-package dev
+package webgate
 
 // groupAlive reports whether process group pgid still has a member. Without
 // process groups (see execsupport/procgroup) there is none to drain.

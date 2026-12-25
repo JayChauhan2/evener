@@ -1,4 +1,4 @@
-package dev
+package webgate
 
 // web-checks is the frontend's single gate (make test-web): typecheck, unit
 // tests and lint, through the shared web gate (webgate.go). The three are
@@ -97,9 +97,9 @@ func webCheckSpec(check, root string, vitestFlags ...string) guardSpec {
 	}
 }
 
-// runWebChecks is `evener-dev dev web-checks [PART]`, run from the repository
+// Run is `evener-dev dev web-checks [PART]`, run from the repository
 // root; without a part it runs the whole gate.
-func runWebChecks(args []string) int {
+func Run(args []string) int {
 	if len(args) > 1 {
 		_, _ = fmt.Fprintln(os.Stderr, "usage: evener-dev dev web-checks [checks|k/n]")
 		return 2

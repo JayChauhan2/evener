@@ -1,3 +1,5 @@
+// Package webgate is `evener-dev dev web-checks`, the frontend's gate.
+//
 // webGate runs a web gate's checks side by side (make test-web's typecheck,
 // test and lint): every check runs so one failure does not hide another's
 // verdict, verdicts print in a fixed order once all have finished, each with
@@ -10,8 +12,7 @@
 // owns. A second signal exits at once, with that signal's status, without
 // waiting any further; the scratch is then kept and named for whatever the
 // unfinished checks left.
-
-package dev
+package webgate
 
 import (
 	"context"

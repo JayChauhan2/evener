@@ -396,7 +396,7 @@ lint-js-toolchain-pins:
 lint-repo-audit: build-dev
 	$(call run_quiet_lint,./evener-dev dev repo-audit,preserve-notes)
 
-# The frontend's Biome check runs from `make test-web` (cmd/evener-dev's
+# The frontend's Biome check runs from `make test-web` (evener-dev's
 # web-checks calls the frontend's own `npm run lint`), not from `make lint`:
 # one command, one owner. Running Biome from the repository root is wrong for a
 # second reason — no `biome` binary is installed there. mobile-native carries

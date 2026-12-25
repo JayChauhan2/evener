@@ -2,7 +2,7 @@
 
 # test-web is the frontend's single gate entry point: typecheck, unit tests,
 # then lint. The three checks are independent readers of the same sources, so
-# the gate (`evener-dev dev web-checks`, run from the prebuilt evener-dev binary so
+# the gate (`evener-dev dev web-checks`, run from a prebuilt binary so
 # an interrupt reaches it) runs them concurrently with per-check private
 # HOME/TMPDIR/XDG roots; wall time is the slowest one (vitest) instead of the
 # sum. A failure replays exactly the failing check's log.
@@ -10,7 +10,7 @@
 ## run concurrently.
 ## proves: jsdom/unit-level frontend behavior, type safety, and source lint.
 ## trigger: Local pre-merge; required CI web job.
-## requires: The Go toolchain (the gate is the prebuilt evener-dev) and the
+## requires: The Go toolchain (the gate is the prebuilt evener-dev-web) and the
 ##   installed Node dependencies; deterministic after those. Each check owns a
 ##   private process home plus temporary/XDG roots and disables Node's compile
 ##   cache; no real browser, provider, or network service.
@@ -18,7 +18,7 @@
 ##   vitest shards, and checks runs everything else.
 ## fails-when: Any of the three streams is nonzero; a missing or unhealthy
 ##   frontend install fails preflight.
-test-web: web-preflight build-dev-gate
+test-web: web-preflight build-dev-web
 	@scripts/web/test-web.sh $(WEB_PART)
 
 # test-web-browser runs the Playwright E2E smoke suite against a real built

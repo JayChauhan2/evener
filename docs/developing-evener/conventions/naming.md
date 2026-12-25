@@ -157,11 +157,16 @@ A `cmd/evener-*` directory other than `cmd/evener`, `cmd/evener-hub` and
 `cmd/evener-doctor` is a library package, not a program: it exports a `Run`, and
 a `main` elsewhere dispatches it. The dev tools (tomlcheck, internalcheck,
 fuzzcov, fuzzregistry, transcript-v2-upgrade, the dev binary itself) are
-dispatched by `cmd/evener-dev/bin`, and the gates run the dev binary's own
-subcommands through `cmd/evener-dev/gatebin`; `cmd/evener-migrate` is reached as
-`evener migrate`, dispatched by `cmd/evener/main.go`. So
-`go run ./cmd/evener-tomlcheck` fails with "is not a main package"; run
-`go run ./cmd/evener-dev/bin tomlcheck` instead, or the covering `make` target.
+dispatched by `cmd/evener-dev/bin`. The Go gates run package `cmd/evener-dev`'s
+own subcommands through `cmd/evener-dev/gatebin`, and `make test-web` runs the
+web gate through `cmd/evener-dev/webbin`. A change to what a gate's binary links
+or names can change every result of that gate, so a subcommand that names the
+TypeScript trees is registered in `cmd/evener-dev/bin`, not written in the
+package.
+`cmd/evener-migrate` is reached as `evener migrate`, dispatched by
+`cmd/evener/main.go`. So `go run ./cmd/evener-tomlcheck` fails with "is not a
+main package"; run `go run ./cmd/evener-dev/bin tomlcheck` instead, or the
+covering `make` target.
 
 Run locally:
 

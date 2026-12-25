@@ -1,4 +1,4 @@
-package dev
+package webgate
 
 import (
 	"os"

@@ -806,7 +806,7 @@ not by ignore.
 The web gate (`evener-dev dev web-checks`: typecheck, test, lint) writes nothing
 under `cmd/evener-hub/frontend`, so it runs in a checkout whose frontend
 directory denies writes. (`make test-web` as a whole is not read-only: its own
-prerequisites write `./evener-dev-gate` and may `npm ci`.) `vitest_run_args` selects
+prerequisites write `./evener-dev-web` and may `npm ci`.) `vitest_run_args` selects
 `--configLoader runner` (Vite's default loader writes a bundled config under
 `node_modules/.vite-temp`), the plugin that restores `dist/PLACEHOLDER` applies to
 builds only, and `webCheckSpec` points `EVENER_FRONTEND_VITE_CACHE_DIR` at each
@@ -1129,7 +1129,7 @@ TypeScript-only change skips `race-module-shards`, the `cli` and `index` parts
 of `race-root`, and in `tests` the `root-cli` and `root-index` parts and every
 part outside the root module.
 `native` and `api-package` skip on a Go-only change that no TypeScript names,
-`web-unit` too when that change also misses `cmd/evener-dev/gatebin`, the
+`web-unit` too when that change also misses `cmd/evener-dev/webbin`, the
 binary the web gate runs on, and the Go lint lanes (`lint-golangci`,
 `lint-tagged`, `fuzz-checks`) skip on a TypeScript-only change.
 
@@ -2027,7 +2027,7 @@ $dev proof  -pkg agent -before before.cov -after after.cov -mutations mutations.
 <!-- BEGIN GENERATED: make targets. Edit make/testing.mk, then run `make generate`. -->
 | Command | Summary | What it proves | Trigger | Requires | Fails when |
 | --- | --- | --- | --- | --- | --- |
-| `make test-web` | The frontend's single gate entry point: typecheck, unit tests, then lint, run concurrently. | jsdom/unit-level frontend behavior, type safety, and source lint. | Local pre-merge; required CI web job. | The Go toolchain (the gate is the prebuilt evener-dev) and the installed Node dependencies; deterministic after those. Each check owns a private process home plus temporary/XDG roots and disables Node's compile cache; no real browser, provider, or network service. WEB_PART splits the gate across CI's runners: k/n runs the k-th of n vitest shards, and checks runs everything else. | Any of the three streams is nonzero; a missing or unhealthy frontend install fails preflight. |
+| `make test-web` | The frontend's single gate entry point: typecheck, unit tests, then lint, run concurrently. | jsdom/unit-level frontend behavior, type safety, and source lint. | Local pre-merge; required CI web job. | The Go toolchain (the gate is the prebuilt evener-dev-web) and the installed Node dependencies; deterministic after those. Each check owns a private process home plus temporary/XDG roots and disables Node's compile cache; no real browser, provider, or network service. WEB_PART splits the gate across CI's runners: k/n runs the k-th of n vitest shards, and checks runs everything else. | Any of the three streams is nonzero; a missing or unhealthy frontend install fails preflight. |
 | `make test-web-browser` | The Playwright E2E smoke suite against a real built `evener hub` and scripted `fakellm` provider. | The built frontend, AppWire WebSocket protocol, real Chromium rendering, and `evener` daemon runtime integrate cleanly across core user journeys (session lifecycle, reload persistence, navigation, attachments, and desktop/mobile responsive layouts). | Required CI web job; local pre-merge on a Chromium-capable host. | Go, Node 22+, frontend dependencies, and Playwright Chromium (`make web-preflight` then `(cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)`). | Any Playwright journey fails, reports runtime console/page errors, or cannot launch Chromium or the local hub server. |
 | `make test-hub-integration` | The hub's runner-bound integration tests, outside the timing ratchet. | The hub's daemon-retirement, host-deploy, live-stack E2E, and remote-hub source-budget tests pass with the full stack. | Required CI hub-integration job; local `make merge-approval-gate`. | Go and the live-stack binaries built by TestMain; an enforcing bwrap sandbox on CI. The default gate skips this exact set. | Any selected test fails, or the pattern matches no test. |
 | `make check-mermaid-freshness` | Fail if the committed mermaid bundle is stale (matches no rebuild). | src/generated/mermaidPage.ts equals `npx tsx scripts/build-mermaid-page.mts`, so the offline WebView page matches the generator and the shared sanitize constants it substitutes. | Local pre-merge when the generator, mermaid, DOMPurify, or the shared sanitize constants change; merge-approval-gate. | mobile-native's real node_modules install (esbuild, tsx). | The committed module differs from a rebuild; the message names the regeneration command. |

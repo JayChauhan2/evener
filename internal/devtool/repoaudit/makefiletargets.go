@@ -622,14 +622,14 @@ func frontendLintRunsFromTheFrontendDirectory(a *audit) {
 	webChecksRunNpmLint(a)
 }
 
-// webChecksRunNpmLint holds evener-dev's web-checks (cmd/evener-dev/webchecks.go)
+// webChecksRunNpmLint holds the web gate (internal/devtool/webgate/webchecks.go)
 // to running a "lint" check as the frontend's own `npm run lint`, so the
 // frontend script stays the single definition of the lint scopes and a
 // package.json edit cannot shrink the gate silently.
 func webChecksRunNpmLint(a *audit) {
-	raw, err := os.ReadFile("cmd/evener-dev/webchecks.go")
+	raw, err := os.ReadFile("internal/devtool/webgate/webchecks.go")
 	if err != nil {
-		a.Fatalf("reading cmd/evener-dev/webchecks.go: %v", err)
+		a.Fatalf("reading internal/devtool/webgate/webchecks.go: %v", err)
 	}
 	if !strings.Contains(string(raw), `var webChecks = []string{"typecheck", "test", "lint"}`) {
 		a.Fatalf("webchecks.go no longer runs a lint check; the frontend Biome scopes have no caller")

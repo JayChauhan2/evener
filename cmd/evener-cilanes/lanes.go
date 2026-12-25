@@ -37,7 +37,7 @@ const (
 	hubPackage       = "cmd/evener-hub"
 	cliPackage       = "cmd/evener"
 	devBinaryPackage = "cmd/evener-dev/bin"
-	gateBinary       = "cmd/evener-dev/gatebin"
+	webGateBinary    = "cmd/evener-dev/webbin"
 )
 
 func inModule(moduleDir string) func(string, string) bool {
@@ -67,7 +67,7 @@ func otherRootPackage(dir, moduleDir string) bool {
 }
 
 // catalog lists the skippable lanes in ci.yml's job order, with what each
-// one runs. web-unit runs the frontend gate through the gate binary, and
+// one runs. web-unit runs the frontend gate through its own binary, and
 // web-browser runs the Playwright E2E smoke suite against the built hub and
 // evener-dev web-e2e-server; static-build's make build compiles the frontend
 // into the hub. The per-cell lanes mirror make test's TEST_SCOPE and
@@ -76,7 +76,7 @@ func otherRootPackage(dir, moduleDir string) bool {
 // suite, so each runs or skips whole. make fuzz replays the seed corpus in
 // every module.
 var catalog = []lane{
-	{job: "web-unit", typeScript: true, runsPackage: isPackage(gateBinary)},
+	{job: "web-unit", typeScript: true, runsPackage: isPackage(webGateBinary)},
 	{job: "web-browser", typeScript: true, runsPackage: isPackage(hubPackage, devBinaryPackage)},
 	{job: "native", typeScript: true},
 	{job: "api-package", typeScript: true},

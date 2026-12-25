@@ -22,8 +22,9 @@ import (
 // arguments that reach the runner. Together a split lane's cells must select
 // what the unsplit lane runs, each piece once. What the runner does with a
 // selection is pinned beside the runner (gaterootshards_test.go,
-// gatemodulerunner_test.go, cmd/evener-dev's shard and web-checks tests, and
-// the frontend's check of vitest's shards).
+// gatemodulerunner_test.go, cmd/evener-dev's shard tests,
+// internal/devtool/webgate's tests, and the frontend's check of vitest's
+// shards).
 
 // laneCell is one matrix cell of a job and the step in it that runs the gate.
 type laneCell struct {

@@ -2,7 +2,7 @@
 // checkout (#1586): a cache under node_modules follows the fleet's
 // shared-install symlink into a directory every lane writes, where concurrent
 // Vite processes race on the dep-cache temp dir. EVENER_FRONTEND_VITE_CACHE_DIR
-// moves it, so the web gate (cmd/evener-dev/webchecks.go) can point it at the
+// moves it, so the web gate (internal/devtool/webgate) can point it at the
 // check's private root and a read-only checkout, which cannot hold .vite-cache,
 // still runs (issue #4193). See vite.config.ts for the full rationale.
 

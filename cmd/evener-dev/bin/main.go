@@ -21,7 +21,18 @@ import (
 	internalcheckcmd "primeradiant.com/evener/cmd/evener-internalcheck"
 	tomlcheckcmd "primeradiant.com/evener/cmd/evener-tomlcheck"
 	transcriptv2cmd "primeradiant.com/evener/cmd/evener-transcript-v2-upgrade"
+	"primeradiant.com/evener/internal/devtool/webgate"
 )
+
+// The gate binary runs the Go tests, so a change to anything it links or names
+// can change any of their results. It holds all of package dev, so the
+// subcommands that name the TypeScript trees, or link the product, are
+// registered here instead.
+func init() {
+	devcmd.Register("repo-audit", repoAuditMain)
+	devcmd.Register("web-checks", webgate.Run)
+	devcmd.Register("web-e2e-server", runWebE2EServer)
+}
 
 func main() {
 	os.Exit(dispatch(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))

@@ -1,7 +1,7 @@
 // The repo-audit subcommand runs internal/devtool/repoaudit's checks over the
 // git checkout around the working directory: the rules `make lint` holds the
 // repository's own source, scripts and Makefile to.
-package dev
+package main
 
 import (
 	"context"

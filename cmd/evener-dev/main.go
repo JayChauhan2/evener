@@ -22,15 +22,18 @@ var subcommands = map[string]func(args []string) int{
 	"hub-shards":       runHubShards,
 	"list-build-flags": listBuildFlagsMain,
 	"merge-enqueue":    mergeEnqueueMain,
-	"repo-audit":       repoAuditMain,
 	"root-test-flags":  rootTestFlagsMain,
 	"test-cpu-exec":    testCPUExecMain,
 	"test-redundancy":  testRedundancyMain,
 	"timing-compare":   timingCompareMain,
 	"timing-parse":     timingParseMain,
 	"timing-render":    timingRenderMain,
-	"web-checks":       runWebChecks,
-	"web-e2e-server":   runWebE2EServer,
+}
+
+// Register adds a subcommand that this package does not link, for a binary that
+// does.
+func Register(name string, run func(args []string) int) {
+	subcommands[name] = run
 }
 
 func Run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
@@ -47,8 +50,8 @@ func Run(args []string, _ io.Reader, stdout, stderr io.Writer) int {
 	return run(args[1:])
 }
 
-// Subcommands is every `evener-dev dev` subcommand, sorted: the one list both
-// usage texts print, so neither can drift from what Run dispatches.
+// Subcommands is every `evener-dev dev` subcommand the binary holds, sorted: the
+// one list both usage texts print, so neither can drift from what Run dispatches.
 func Subcommands() []string {
 	names := make([]string, 0, len(subcommands))
 	for name := range subcommands {

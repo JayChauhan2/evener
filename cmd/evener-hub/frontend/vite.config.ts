@@ -108,7 +108,7 @@ export default defineConfig({
   // gives each guard its own cache (browserguard.vite.config.mjs).
   //
   // EVENER_FRONTEND_VITE_CACHE_DIR moves the cache to a writable root the
-  // caller owns: the web gate (cmd/evener-dev/webchecks.go) points it at each
+  // caller owns: the web gate (internal/devtool/webgate) points it at each
   // check's private scratch directory, so a read-only checkout - which cannot
   // hold .vite-cache and fails the optimizer with EACCES - still runs its
   // vitest suite (issue #4193). An empty value falls back to the checkout, the

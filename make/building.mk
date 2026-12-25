@@ -1,4 +1,4 @@
-.PHONY: build build-runtime build-go build-hub web-preflight build-web build-dev build-dev-gate build-all build-linux build-llmcall dist install install-home install-system 
+.PHONY: build build-runtime build-go build-hub web-preflight build-web build-dev build-dev-web build-all build-linux build-llmcall dist install install-home install-system 
 
 # GitDirty is content-true: status compares content, not index stats,
 # because the build path byte-identically rewrites tracked files —
@@ -110,12 +110,12 @@ build-dev:
 	status=0; go build -o evener-dev ./cmd/evener-dev/bin/ || status=$$?; \
 	printf 'build evener-dev: exit %s (%ss)\n' "$$status" "$$(($$(date +%s) - $$start))"; exit $$status
 
-## Build evener-dev's `dev` subcommands alone, for the gates.
+## Build evener-dev's `dev web-checks` alone, for `make test-web`.
 # It links no agent code, so an agent change leaves its build cached.
-build-dev-gate:
-	@echo 'go build -o evener-dev-gate ./cmd/evener-dev/gatebin/'; start="$$(date +%s)"; \
-	status=0; go build -o evener-dev-gate ./cmd/evener-dev/gatebin/ || status=$$?; \
-	printf 'build evener-dev-gate: exit %s (%ss)\n' "$$status" "$$(($$(date +%s) - $$start))"; exit $$status
+build-dev-web:
+	@echo 'go build -o evener-dev-web ./cmd/evener-dev/webbin/'; start="$$(date +%s)"; \
+	status=0; go build -o evener-dev-web ./cmd/evener-dev/webbin/ || status=$$?; \
+	printf 'build evener-dev-web: exit %s (%ss)\n' "$$status" "$$(($$(date +%s) - $$start))"; exit $$status
 
 # build-all builds both the runtime binary and the dev binary.
 ## Build every binary: the evener runtime binary and the evener-dev

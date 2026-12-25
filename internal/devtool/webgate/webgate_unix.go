@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package dev
+package webgate
 
 import "syscall"
 

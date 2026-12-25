@@ -6,9 +6,8 @@ import (
 	"testing"
 )
 
-// Every Go lane builds this binary first, and the lane planner runs web-unit
-// for every package it links. An agent package among them would rebuild it in
-// each lane, and run the web unit gate, on every agent change.
+// Every Go lane builds this binary first. An agent package among those it links
+// would rebuild it in each lane on every agent change.
 func TestGateBinaryLinksNoAgentPackage(t *testing.T) {
 	out, err := exec.Command("go", "list", "-deps", ".").CombinedOutput()
 	if err != nil {
