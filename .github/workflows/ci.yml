@@ -53,10 +53,13 @@ jobs:
           go-cache-kind: ${{ matrix.cell.cache }}
 
       - name: Build the tracer with the engine's rules
+        env:
+          KIND: ${{ matrix.cell.kind }}
         run: |
           set -euo pipefail
           mkdir -p "$BIN" "$OUT"
-          cp audit-run/trace.sh audit-run/summary.py audit-run/detail.py audit-run/untraced.py audit-run/net.sh audit-run/pr9363.patch audit-run/net-hub.txt audit-run/standin.py audit-run/wrongcatalog.py "$BIN/"
+          cp audit-run/trace.sh audit-run/summary.py audit-run/detail.py audit-run/untraced.py audit-run/net.sh audit-run/pr9363.patch audit-run/net-hub.txt audit-run/standin.py audit-run/wrongcatalog.py audit-run/keys.sh audit-run/provider-vars.txt "$BIN/"
+          [ "$KIND" != keys ] || exit 0
           go build -o "$BIN/evener-dev-engine" ./cmd/evener-dev/bin
           go build -o "$BIN/check" ./audit-run/check
 
@@ -68,7 +71,7 @@ jobs:
           persist-credentials: false
 
       - name: Build the auditor with the rules of main and pull request 9363
-        if: matrix.cell.kind != 'net'
+        if: matrix.cell.kind != 'net' && matrix.cell.kind != 'keys'
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch claude/quirky-brown-xlcgxs-input-audit "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" /home/runner/audit/rules
@@ -78,7 +81,8 @@ jobs:
 
       - uses: ./.github/actions/enforcing-sandbox
 
-      - run: sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends strace
+      - if: matrix.cell.kind != 'keys'
+        run: sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends strace
 
       - name: Set up the lane
         if: matrix.cell.setup != ''
@@ -88,6 +92,13 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           bash -c "$SETUP"
 
+      - name: Run the lane's own command
+        if: matrix.cell.kind == 'keys'
+        env:
+          RUN: ${{ matrix.cell.run }}
+          KEYS: ${{ matrix.cell.keys }}
+        run: bash "$BIN/keys.sh"
+
       - name: Run with the network changed
         if: matrix.cell.kind == 'net'
         env:
@@ -96,7 +107,7 @@ jobs:
         run: bash "$BIN/net.sh"
 
       - name: Trace
-        if: matrix.cell.kind != 'net'
+        if: matrix.cell.kind != 'net' && matrix.cell.kind != 'keys'
         env:
           KIND: ${{ matrix.cell.kind }}
           LANE: ${{ matrix.cell.lane }}
@@ -104,15 +115,15 @@ jobs:
         run: bash "$BIN/trace.sh"
 
       - name: Report
-        if: always() && matrix.cell.kind != 'net'
+        if: always() && matrix.cell.kind != 'net' && matrix.cell.kind != 'keys'
         run: python3 "$BIN/summary.py" "$OUT" 0 30
 
       - name: Report the rest
-        if: always() && matrix.cell.kind != 'net'
+        if: always() && matrix.cell.kind != 'net' && matrix.cell.kind != 'keys'
         run: python3 "$BIN/summary.py" "$OUT" 30 15
 
       - name: Files each test touched
-        if: always() && matrix.cell.kind != 'net'
+        if: always() && matrix.cell.kind != 'net' && matrix.cell.kind != 'keys'
         run: python3 "$BIN/detail.py" "$OUT"
 
       - name: Skipped tests without the tracer
@@ -123,7 +134,7 @@ jobs:
         run: gzip -f "$OUT"/observations.jsonl "$OUT"/package-level.tsv || true
 
       - uses: actions/upload-artifact@v7
-        if: always() && matrix.cell.kind != 'net'
+        if: always() && matrix.cell.kind != 'net' && matrix.cell.kind != 'keys'
         with:
           name: input-audit-${{ matrix.cell.name }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: /home/runner/audit/out/

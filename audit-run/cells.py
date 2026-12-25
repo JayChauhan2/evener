@@ -49,5 +49,14 @@ for when, subject in (("before", BEFORE), ("after", "")):
     for mode in ("direct", "refuse", "wrong"):
         for name, cache, what in (("hub", "tests-root", "./cmd/evener-hub net-hub.txt"), ("agent", "tests-nonroot", f"./agent {agent_net}"), ("install", "tests-root", ". ^TestInstallTarget$")):
             cells.append({"name": f"net-{when}-{mode}-{name}", "kind": "net", "cache": cache, "net": f"{mode} {what}", "subject": subject})
+# The lanes' own commands, whose exit code is the job's: the new commit with
+# made-up provider settings, and the commit before it as CI runs it, which the
+# guard must fail.
+OLD = "76451fe2fdaaa173939150d483ad86b119a34f7d"
+for name in ("tests-root", "tests-nonroot", "hub-integration", "race-hub", "race-rest", "race-agent-1", "race-agent-2"):
+    base = next(c for c in cells if c["name"] == name)
+    cells.append(base | {"name": f"keys-{name}", "kind": "keys", "keys": "1"})
+base = next(c for c in cells if c["name"] == "tests-nonroot")
+cells.append(base | {"name": "keys-old-tests-nonroot", "kind": "keys", "keys": "0", "subject": OLD})
 if __name__ == "__main__":
     print("cells=" + json.dumps([c for c in cells if re.search(sys.argv[1], c["name"])]))
