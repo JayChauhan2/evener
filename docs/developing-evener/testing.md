@@ -1111,9 +1111,9 @@ Each changed path is one of these kinds:
   path, or a `//go:embed` pattern. A test that builds `./cmd/evener` depends
   on that command as surely as an import would. A change to a package's
   build reaches everything that depends on that build; a change to its
-  `_test.go` files reaches only its own tests. `web-unit` and `web-browser`
-  build commands and run none of their tests, so a change to those tests does
-  not run them. A Go file that TypeScript-tree code names in a string (a `?raw`
+  `_test.go` files reaches its own tests, and those of every package whose
+  tests run them. `web-unit` and `web-browser` build commands and run none of
+  their tests, so a change to those tests does not run them. A Go file that TypeScript-tree code names in a string (a `?raw`
   import, or a path a test reads) runs the TypeScript lanes too: those tests pin
   Go constants by reading the Go source. Such a path is often joined from parts,
   so how it ends is what counts, and `"x.go"` alone names every file of that
@@ -1155,15 +1155,36 @@ the merge group's full run catches. A rule about the repository's own text
 belongs in `make lint-repo-audit` rather than in a test that walks the tree
 ([linting.md](linting.md)).
 
+A test may also run the go command. One that runs `go test`, `go vet` or
+`go list` on a package (the hub's daemon retirement test compiles
+`cmd/evener`'s test binary and starts it) reads that package's test files and
+what they import; `go build`, `go install` and `go run` read only the build. A
+call of `packages.Load` counts as `go list`. This holds while the call spells
+its packages out, as literals that lead to something from the root, the module
+or the test's own package. Anything else counts as a whole-tree read: a
+variable, `args...`, a pattern such as `./...`, a flag that moves the command or
+changes what it reads (`-C`, `-coverpkg`, `-modfile`, `-overlay`), or a path that
+leads nowhere, which says that the command runs in some other directory. To
+build a program that only a test needs, keep it in `testdata` and name it there.
+The rule does not see a go command that a shell script or a make target starts,
+or one whose program a helper returns.
+
 The root package's tests count as whole-tree reads (`TestInstallTarget`
-copies every tracked file), and so do the hub's tutorial tests, which name
-the root to build binaries and walk session state. The `repo` and hub parts of
-`race-root` and `tests` therefore run for every change; a change in the
-TypeScript trees reaches the hub anyway, which embeds the frontend. Every other
-part runs only for a change that reaches a package it tests, so a
-TypeScript-only change skips `race-module-shards`, the `cli` and `index` parts
-of `race-root`, and in `tests` the `root-cli` and `root-index` parts and every
-part outside the root module.
+copies every tracked file), and so do those of `cmd/evener-cilanes`, which list
+the workspace, and `cmd/evener-dev`, which run the go command on packages they
+compute. The `repo` and `rest` parts of `race-root` and `tests`, and `fuzz`,
+therefore run for every change. Every other part runs only for a change that
+reaches a package it tests, so a TypeScript-only change skips
+`race-module-shards`, the `cli` and `index` parts of `race-root`, and in `tests`
+the `root-cli` and `root-index` parts and every part outside the root module.
+
+The hub's tests do not count as whole-tree reads, so the hub parts and
+`hub-integration` run only for a change that reaches the hub. A change in the
+frontend does, which the hub embeds; one in the other TypeScript trees alone
+does not. A hub test file that walks session state keeps it so by naming the
+repository files it needs instead of the root, and by taking the built `evener`
+from `liveStackBinaries(t, repoRootForTestMain())`.
+
 `native` and `api-package` skip on a Go-only change that no TypeScript names,
 `web-unit` too when that change also misses `cmd/evener-dev/gatebin`, the
 binary the web gate runs on, and the Go lint lanes (`lint-golangci`,
