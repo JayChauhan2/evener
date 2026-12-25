@@ -87,7 +87,7 @@ func (ws *workspace) lanesReading(file string) []bool {
 // compiles into the package they lie beside.
 var compiledIntoGo = []string{
 	".c", ".cc", ".cpp", ".cxx", ".f", ".F", ".for", ".f90", ".h", ".hh", ".hpp", ".hxx", ".m",
-	".s", ".S", ".sx", ".swig", ".swigcxx", ".syso",
+	".s", ".S", ".sx", ".swig", ".swigcxx", ".syso", ".pgo",
 }
 
 func (ws *workspace) isCompiledIntoGo(file string) bool {
