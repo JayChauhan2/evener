@@ -1,7 +1,9 @@
 package gate
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/gittest"
 )
@@ -19,6 +22,10 @@ func (s *githubStub) mainsProgram() *session {
 	jobs := s.session(s.prove("HEAD", 1))
 	jobs.judge()
 	jobs.record()
+	var problem strings.Builder
+	if code := Run([]string{"facts", "--repo", jobs.checkout, "--facts", filepath.Join(jobs.files, "facts")}, io.Discard, &problem); code != 0 {
+		s.t.Fatal(problem.String())
+	}
 	return &jobs
 }
 
@@ -56,24 +63,105 @@ func TestMainsProgramJudgesAsTheTreesOwnDoes(t *testing.T) {
 	}
 }
 
-// A tree that differs from main's in what the program is built from may have
-// rules that the program does not know.
-func TestMainsProgramRefusesATreeWithAnotherGate(t *testing.T) {
+// harmlessToTheGate are files that give a tree another gate than main's, or another toolchain
+// for it, and ask for nothing new.
+var harmlessToTheGate = map[string]string{
+	"go.mod": "module fixture.test/repo\n\ngo 1.27.1\n", "go.sum": "// changed\n", "go.work.sum": "// changed\n",
+	"cmd/evener-gate/lanes.go": "package changed\n", "cmd/evener-cilanes/lanes.go": "package changed\n",
+	"scripts/gate/run.sh": "true # changed\n", ".github/workflows/other.yml": "on: {push: {branches: ['${{ github.ref }}']}}\n",
+}
+
+// A program that main built does not know the rules of a tree with another
+// gate. What passed on that very tree, whoever ran it, passed by that tree's
+// own rules, and nothing else counts.
+func TestATreeWithAnotherGateReusesOnlyItsOwnResults(t *testing.T) {
 	s := newGithubStub(t)
 	main := s.mainsProgram()
 	base := s.resolve("HEAD")
-	for _, file := range []string{"go.mod", "go.sum", "go.work.sum", "cmd/evener-gate/lanes.go", "cmd/evener-cilanes/lanes.go", "scripts/gate/run.sh", ".github/workflows/other.yml"} {
-		content := "// changed\n"
-		if strings.HasSuffix(file, ".go") {
-			content = "package changed\n"
-		}
+	judge := func(run *observed) verdict {
+		jobs := s.session(run)
+		jobs.builtFrom = main
+		return jobs.judge()
+	}
+	for file, content := range harmlessToTheGate {
 		s.commit(map[string]*string{file: &content})
+		first := s.prove("HEAD", 1, startedBy("merge_group"))
+		if v := judge(first); v.Refused != "" || !v.OwnGate || v.decided(reused) != nil {
+			t.Errorf("%s: refused %q, reused %q of a tree nobody had tested", file, v.Refused, v.decided(reused))
+		}
+		gittest.Run(t, s.repo, "commit", "-q", "--allow-empty", "-m", "the same files")
+		s.prove("HEAD", 1, startedBy("workflow_dispatch"), failedJob("native"))
+		if v := judge(s.prove("HEAD", 1, startedBy("merge_group"))); !slices.Equal(v.decided(reused), reusable("native")) || !slices.Equal(v.decided(disputed), []string{"native"}) {
+			t.Errorf("%s: refused %q, reused %q, disputed %q", file, v.Refused, v.decided(reused), v.decided(disputed))
+		}
+		s.commit(map[string]*string{"docs/nobody-reads.md": new("new\n")})
+		if v := judge(s.prove("HEAD", 1, startedBy("merge_group"))); v.Refused != "" || v.decided(reused) != nil {
+			t.Errorf("%s: refused %q, reused %q of another tree", file, v.Refused, v.decided(reused))
+		}
+		s.runs = slices.DeleteFunc(s.runs, func(o *observed) bool { return o.Run.ID >= first.Run.ID })
+		gittest.Run(t, s.repo, "reset", "-q", "--hard", base)
+	}
+}
+
+// Two runs of one tree differ in their event, their commit and its history. A
+// script that newly looks at those may do less in one run than in the other,
+// and the program that main built cannot tell.
+func TestAScriptThatAsksForMoreIsNotTrusted(t *testing.T) {
+	s := newGithubStub(t)
+	s.commit(map[string]*string{"scripts/gate/run.sh": new("git diff\n"), "make/testing.mk": new("test:\n")})
+	main := s.mainsProgram()
+	base := s.resolve("HEAD")
+	step := func(text string) *string {
+		return new(strings.Replace(fixtureWorkflow(), "  native:\n", "  native:\n    env: {A: \""+text+"\"}\n", 1))
+	}
+	for name, tc := range map[string]struct {
+		edits   map[string]*string
+		refused string
+	}{
+		"the same as before":              {map[string]*string{"scripts/gate/run.sh": new("git diff --stat\n")}, ""},
+		"fewer":                           {map[string]*string{"scripts/gate/run.sh": new("true\n")}, ""},
+		"git once more":                   {map[string]*string{"scripts/gate/run.sh": new("git diff\ngit log -1\n")}, machineryDiffers},
+		"the event":                       {map[string]*string{"scripts/gate/run.sh": new("git diff\n[ \"$GITHUB_EVENT_NAME\" = push ]\n")}, machineryDiffers},
+		"GitHub, in a new script":         {map[string]*string{"scripts/gate/new.sh": new("gh api user\n")}, machineryDiffers},
+		"the commit's files":              {map[string]*string{"make/testing.mk": new("test:\n\tcat .git/HEAD\n")}, machineryDiffers},
+		"the event, in a job":             {map[string]*string{workflowFile: step("${{ github.event_name }}")}, machineryDiffers},
+		"an input, in a job":              {map[string]*string{workflowFile: step("${{ inputs.quick }}")}, machineryDiffers},
+		"nothing, in a job":               {map[string]*string{workflowFile: step("1")}, ""},
+		"the event, in an action of ours": {map[string]*string{".github/actions/setup/action.yml": new("${{ github.event_name }}\n")}, machineryDiffers},
+	} {
+		s.commit(tc.edits)
+		s.prove("HEAD", 1, startedBy("workflow_dispatch"))
 		jobs := s.session(s.prove("HEAD", 1, startedBy("merge_group")))
 		jobs.builtFrom = main
-		if v := jobs.judge(); v.Refused != machineryDiffers || v.Checks != nil {
-			t.Errorf("%s: refused %q", file, v.Refused)
+		if v := jobs.judge(); v.Refused != tc.refused || (v.decided(reused) == nil) != (tc.refused != "") {
+			t.Errorf("a script asks for %s: refused %q, reused %q", name, v.Refused, v.decided(reused))
 		}
 		gittest.Run(t, s.repo, "reset", "-q", "--hard", base)
+	}
+}
+
+// The index keeps what failed longer than a pass lasts. When main was quiet for
+// longer than that, what failed in between is in no index, and is asked for.
+func TestAFailureWhileMainWasQuietIsNotForgotten(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	main := s.mainsProgram()
+	quiet := s.now.Add(-passLifetime - 48*time.Hour)
+	x, err := readIndex(s.indexes[main.run.Run.ID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.To = quiet
+	if s.indexes[main.run.Run.ID], err = json.Marshal(x); err != nil {
+		t.Fatal(err)
+	}
+	s.prove("HEAD", 1, startedBy("merge_group"), failedJob(lane), func(o *observed) {
+		o.Run.CreatedAt = quiet.Add(24 * time.Hour)
+	})
+	jobs := s.session(s.prove("HEAD", 1, startedBy("merge_group")))
+	jobs.builtFrom = main
+	if v := jobs.judge(); v.Refused != "" || !slices.Equal(v.decided(disputed), []string{lane}) {
+		t.Errorf("refused %q, disputed %q", v.Refused, v.decided(disputed))
 	}
 }
 

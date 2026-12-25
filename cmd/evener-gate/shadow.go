@@ -82,9 +82,7 @@ func judgeCommand(job shadowJob, report io.Writer) error {
 }
 
 // readTree finds the commit to judge and begins to read its tree, and returns a
-// function that waits for that to end. A judge that main's run built reads no
-// tree that differs from main's in what the judge was built from: such a tree
-// may have rules this program does not know.
+// function that waits for that to end.
 func (job shadowJob) readTree(v *verdict) (wait func() (*analysis, error), err error) {
 	read := func() (*analysis, error) { return analyze(job.repo, "HEAD") }
 	if job.builtFrom == "" {
@@ -92,16 +90,7 @@ func (job shadowJob) readTree(v *verdict) (wait func() (*analysis, error), err e
 		v.Commit = strings.TrimSpace(v.Commit)
 	} else {
 		v.Commit = os.Getenv("GITHUB_SHA")
-		if err = job.require(v.Commit, job.builtFrom); err == nil {
-			err = job.requireSame(v.Commit, job.builtFrom, gateSources)
-		}
-		read = func() (*analysis, error) {
-			t, err := job.store.fetchedTree(v.Commit, job.known)
-			if err != nil {
-				return nil, err
-			}
-			return analyzeTree(t)
-		}
+		read, err = job.readFetched(v)
 	}
 	if err != nil {
 		return nil, err
@@ -116,6 +105,44 @@ func (job shadowJob) readTree(v *verdict) (wait func() (*analysis, error), err e
 	}, nil
 }
 
+// readFetched is how a program that main's run built reads the tree. Where the
+// tree has what the program was built from as main has it, the program knows
+// which files each check reads. Where it has not, a result counts only if it is
+// one of this very tree, and none does if the tree's scripts ask for something
+// new: they may then do less in one run than in another.
+func (job shadowJob) readFetched(v *verdict) (func() (*analysis, error), error) {
+	if err := job.require(v.Commit, job.builtFrom); err != nil {
+		return nil, err
+	}
+	differ, err := job.store.changes(v.Commit, []string{job.builtFrom})
+	if err != nil {
+		return nil, err
+	}
+	differs := func(paths []string) func(change) bool { return func(c change) bool { return c.isOf(paths) } }
+	if v.OwnGate = slices.ContainsFunc(differ[job.builtFrom], differs(gateSources)); !v.OwnGate {
+		return func() (*analysis, error) {
+			t, err := job.store.fetchedTree(v.Commit, job.known)
+			if err != nil {
+				return nil, err
+			}
+			return analyzeTree(t)
+		}, nil
+	}
+	file, err := job.store.asksMore(slices.DeleteFunc(differ[job.builtFrom], func(c change) bool {
+		return !c.isOf(laneScripts) || c.isOf([]string{".github/workflows"}) && c.path != workflowFile
+	}))
+	if err == nil && file != "" {
+		err = refuse(machineryDiffers, fmt.Errorf("%s asks for more than main's does", file))
+	}
+	return func() (*analysis, error) {
+		t, err := readGitTree(job.store.dir, v.Commit)
+		if err != nil {
+			return nil, err
+		}
+		return readLanes(t)
+	}, err
+}
+
 // require fetches commits without which there is no verdict.
 func (job shadowJob) require(commits ...string) error {
 	gone, err := job.store.fetch(commits)
@@ -123,18 +150,6 @@ func (job shadowJob) require(commits ...string) error {
 		err = refuse(commitsMissing, fmt.Errorf("%s: gone", strings.Join(gone, ", ")))
 	}
 	return err
-}
-
-// requireSame refuses a tree that is not as main's commit has it at the paths.
-func (job shadowJob) requireSame(commit, mains string, paths []string) error {
-	differ, err := job.store.changes(commit, []string{mains})
-	if err != nil {
-		return err
-	}
-	if i := slices.IndexFunc(differ[mains], func(c change) bool { return c.isOf(paths) }); i >= 0 {
-		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[mains][i].path))
-	}
-	return nil
 }
 
 func (job shadowJob) judge(v *verdict) error {
@@ -162,6 +177,14 @@ func (job shadowJob) otherRuns(v *verdict) ([]observed, error) {
 	if err := job.ask(&v.Cost); err != nil {
 		return nil, err
 	}
+	// The list of runs takes the longest, and needs none of the other answers.
+	since := job.now.Add(-passLifetime)
+	var listed []apiRun
+	var unlisted error
+	var listing sync.WaitGroup
+	listing.Go(func() { listed, unlisted = job.github.runs(since, job.now) })
+	defer listing.Wait()
+
 	own, err := job.github.run(job.runID)
 	if err != nil {
 		return nil, err
@@ -174,15 +197,22 @@ func (job shadowJob) otherRuns(v *verdict) ([]observed, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := job.require(trusted); err != nil {
-		return nil, err
+	if job.builtFrom == "" {
+		if err := job.requireMachineryOf(v.Commit, trusted); err != nil {
+			return nil, err
+		}
 	}
-	if err := job.requireSame(v.Commit, trusted, machinery); err != nil {
-		return nil, err
+	listing.Wait()
+	if unlisted != nil {
+		return nil, unlisted
 	}
-	listed, err := job.github.runs(job.now.Add(-passLifetime), job.now)
-	if err != nil {
-		return nil, err
+	if x.To.Before(since) {
+		// Main was quiet, and what failed since then is in no index.
+		older, err := job.github.runs(x.To, since)
+		if err != nil {
+			return nil, err
+		}
+		listed = append(listed, older...)
 	}
 	others := slices.DeleteFunc(slices.Clone(listed), func(run apiRun) bool {
 		return !run.proves(job.github.repository) || run.ID == job.runID
@@ -204,6 +234,22 @@ func (job shadowJob) otherRuns(v *verdict) ([]observed, error) {
 		runs = append(runs, earlier)
 	}
 	return runs, nil
+}
+
+// requireMachineryOf refuses a tree whose machinery is not as main's commit has
+// it. The program that judges is then the tree's own.
+func (job shadowJob) requireMachineryOf(commit, mains string) error {
+	if err := job.require(mains); err != nil {
+		return err
+	}
+	differ, err := job.store.changes(commit, []string{mains})
+	if err != nil {
+		return err
+	}
+	if i := slices.IndexFunc(differ[mains], func(c change) bool { return c.isOf(machinery) }); i >= 0 {
+		return refuse(machineryDiffers, fmt.Errorf("%s is not as main has it", differ[mains][i].path))
+	}
+	return nil
 }
 
 // earlierFailures are the jobs that failed in the earlier attempts of the run
@@ -275,9 +321,6 @@ func recordCommand(job shadowJob, report io.Writer) error {
 	}
 	s := shadow{Run: own.ID, Attempt: own.RunAttempt, Event: own.Event}
 	a, v, failure := job.compare(&s, own)
-	if job.facts != "" && a != nil && own.isMains(job.github.repository) {
-		failure = errors.Join(failure, write(job.facts, a.tree.known))
-	}
 	if err := job.consult(&s, own, a, v); err != nil {
 		if _, err := fmt.Fprintln(report, err); err != nil {
 			return err

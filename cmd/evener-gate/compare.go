@@ -114,8 +114,8 @@ func (s store) holding(a *analysis, tip string, commits []string) (holds map[str
 }
 
 // change is a path at which another tree differs from this one, and the file's
-// mode in each: 000000 where there is none.
-type change struct{ path, here, there string }
+// mode and content in each: only zeros where there is none.
+type change struct{ path, here, there, blobHere, blobThere string }
 
 // changes lists, for each commit, the paths at which it differs from tip.
 func (s store) changes(tip string, commits []string) (map[string][]change, error) {
@@ -142,7 +142,7 @@ func (s store) changes(tip string, commits []string) (map[string][]change, error
 		if raw, ok := strings.CutPrefix(fields[i], ":"); ok && commit != "" && i+1 < len(fields) {
 			modes := strings.Fields(raw)
 			i++
-			found[commit] = append(found[commit], change{path: fields[i], here: modes[0], there: modes[1]})
+			found[commit] = append(found[commit], change{fields[i], modes[0], modes[1], modes[2], modes[3]})
 			continue
 		}
 		commit = fields[i]
@@ -155,8 +155,12 @@ func (s store) changes(tip string, commits []string) (map[string][]change, error
 
 // holds reports, for each lane of the catalog in order, whether a result from
 // a tree with these differences holds for this one: whether no path that
-// differs, added, changed or deleted, is one the lane reads.
+// differs, added, changed or deleted, is one the lane reads. Without the tree's
+// rules it holds only where nothing differs.
 func (a *analysis) holds(changes []change) []bool {
+	if a.ws == nil {
+		return slices.Repeat([]bool{len(changes) == 0}, len(catalog))
+	}
 	lanes := make([]bool, len(catalog))
 	for i := range lanes {
 		lanes[i] = true
@@ -187,6 +191,41 @@ func (a *analysis) readersOf(c change) []bool {
 // isOf reports whether the path is one of these or under one.
 func (c change) isOf(paths []string) bool {
 	return slices.ContainsFunc(paths, func(p string) bool { return cilanes.AtOrUnder(c.path, p) })
+}
+
+// asks matches what a script or a workflow can learn of the run, of the commit
+// and its history, or from GitHub: whatever may differ where all files are the
+// same.
+var asks = regexp.MustCompile(`\bGITHUB_[A-Z_]+|\b(?:github|inputs|vars|secrets|needs)\.[\w.]+|\bgit\b|\bgh\b|\.git/`)
+
+// asksMore names a file among the changes that asks for something more than the
+// other tree's does, or "".
+func (s store) asksMore(changes []change) (string, error) {
+	var blobs []string
+	for _, c := range changes {
+		blobs = append(blobs, c.blobHere, c.blobThere)
+	}
+	slices.Sort(blobs)
+	blobs = slices.DeleteFunc(slices.Compact(blobs), func(blob string) bool { return strings.Trim(blob, "0") == "" })
+	if _, err := s.fetch(blobs); err != nil {
+		return "", err
+	}
+	asked := map[string]map[string]int{}
+	err := catBlobs(s.dir, blobs, func(blob string, data []byte) error {
+		asked[blob] = map[string]int{}
+		for _, m := range asks.FindAll(data, -1) {
+			asked[blob][string(m)]++
+		}
+		return nil
+	})
+	for _, c := range changes {
+		for what, times := range asked[c.blobHere] {
+			if times > asked[c.blobThere][what] {
+				return c.path, err
+			}
+		}
+	}
+	return "", err
 }
 
 // commitsOf are the commits the runs tested, those that are known.

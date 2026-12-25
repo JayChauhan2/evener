@@ -1,6 +1,10 @@
 package gate
 
-import cilanes "primeradiant.com/evener/cmd/evener-cilanes"
+import (
+	"slices"
+
+	cilanes "primeradiant.com/evener/cmd/evener-cilanes"
+)
 
 // A lane is one CI job, or one cell of a job's matrix, whose result the gate
 // needs. Jobs absent from the catalog always run.
@@ -111,9 +115,13 @@ var readTrees = []string{"docs", "docs-site", "ios", "specs", "test/scenarios"}
 // shares. They steer every lane, as the files cilanes.SteersEveryLane names do.
 var gatePackages = []string{"cmd/evener-cilanes", "cmd/evener-gate"}
 
-// machinery decides which checks run and how, and so could make any check
-// pass. A tree whose machinery is not main's reuses nothing.
-var machinery = append([]string{".github", "Makefile", "make", "scripts"}, gatePackages...)
+// laneScripts say how each check runs, and machinery also which. Machinery
+// could make any check pass, and only a program built from the same machinery
+// knows which files a check reads.
+var (
+	laneScripts = []string{".github", "Makefile", "make", "scripts"}
+	machinery   = slices.Concat(laneScripts, gatePackages)
+)
 
-// gateSources are what the gate's program is built from, and machinery.
-var gateSources = append([]string{"go.mod", "go.sum", "go.work", "go.work.sum"}, machinery...)
+// gateSources are machinery and what else the gate's program is built from.
+var gateSources = slices.Concat(machinery, []string{"go.mod", "go.sum", "go.work", "go.work.sum"})

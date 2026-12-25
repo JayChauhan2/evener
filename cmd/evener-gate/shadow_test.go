@@ -228,7 +228,7 @@ func (s session) try(name string) (code int, stdout, stderr string) {
 	s.t.Helper()
 	s.answers()
 	s.t.Setenv("GITHUB_RUN_ID", strconv.FormatInt(s.run.Run.ID, 10))
-	args := []string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index"), "--facts", filepath.Join(s.files, "facts")}
+	args := []string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index")}
 	if s.builtFrom != nil {
 		s.t.Setenv("GITHUB_SHA", s.run.Commit)
 		s.t.Setenv("GITHUB_SERVER_URL", "file://"+filepath.Join(s.dir, "server"))

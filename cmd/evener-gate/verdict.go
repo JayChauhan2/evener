@@ -148,6 +148,9 @@ type verdict struct {
 	// Attempt is the attempt of the run that asked.
 	Attempt int       `json:"attempt"`
 	At      time.Time `json:"at"`
+	// OwnGate is set when the tree has another gate than the program that main
+	// built, and only results of this very tree count.
+	OwnGate bool `json:"own_gate,omitempty"`
 	// Refused is why nothing was judged, and every check runs, or empty.
 	Refused string         `json:"refused,omitempty"`
 	Checks  []checkVerdict `json:"checks"`
@@ -250,6 +253,11 @@ func (v verdict) writeReport(w io.Writer) error {
 	if v.Refused != "" {
 		_, err := fmt.Fprintf(w, "every check runs: %s\n", v.Refused)
 		return err
+	}
+	if v.OwnGate {
+		if _, err := fmt.Fprintln(w, "another gate than main's: only results of this very tree count"); err != nil {
+			return err
+		}
 	}
 	for _, check := range v.Checks {
 		detail := check.Reason

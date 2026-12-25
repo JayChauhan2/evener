@@ -36,7 +36,7 @@ func changesFrom(other, tr *tree) []change {
 	mode := func(tr *tree, file string) string { return cmp.Or(tr.files[file].mode, "000000") }
 	for _, file := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(other.paths, tr.paths)))) {
 		if other.files[file] != tr.files[file] {
-			changes = append(changes, change{file, mode(tr, file), mode(other, file)})
+			changes = append(changes, change{path: file, here: mode(tr, file), there: mode(other, file)})
 		}
 	}
 	return changes
@@ -267,15 +267,24 @@ func TestChangesAreReadFromGit(t *testing.T) {
 	}
 	const absent, file = "000000", "100644"
 	want := map[string][]change{
-		base:   {{"docs/" + base, file, absent}, {"llm/llm.go", file, file}},
-		middle: {{odd, absent, file}, {"llm/llm.go", file, file}},
+		base:   {{path: "docs/" + base, here: file, there: absent}, {path: "llm/llm.go", here: file, there: file}},
+		middle: {{path: odd, here: absent, there: file}, {path: "llm/llm.go", here: file, there: file}},
 		same:   nil,
 		tip:    nil,
 	}
 	if len(got) != len(want) {
 		t.Errorf("changes of %d commits, want %d", len(got), len(want))
 	}
+	blob := func(commit, mode, name string) string {
+		if mode == absent {
+			return strings.Repeat("0", 40)
+		}
+		return g.resolve(commit + ":" + name)
+	}
 	for commit := range want {
+		for i, c := range want[commit] {
+			want[commit][i].blobHere, want[commit][i].blobThere = blob(tip, c.here, c.path), blob(commit, c.there, c.path)
+		}
 		if !slices.Equal(got[commit], want[commit]) {
 			t.Errorf("%s: %+v\nwant %+v", commit, got[commit], want[commit])
 		}
