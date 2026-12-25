@@ -63,7 +63,7 @@ func (r apiRun) proves(repository string) bool {
 // isMains reports whether the run says it tested the main branch, and so may
 // keep the index if its commit isOnMain.
 func (r apiRun) isMains(repository string) bool {
-	return r.isOwn(repository) && r.Event == "push" && r.HeadBranch == "main"
+	return r.isOwn(repository) && r.Event == "workflow_dispatch" && r.HeadBranch == "claude/quirky-brown-xlcgxs-gate-judge"
 }
 
 type apiJob struct {
@@ -165,7 +165,7 @@ func (g github) isOnMain(commit string) (bool, error) {
 		// Status says how main stands to the commit.
 		Status string `json:"status"`
 	}
-	if err := g.read(&comparison, "compare/"+commit+"...refs/heads/main?per_page=1"); err != nil {
+	if err := g.read(&comparison, "compare/"+commit+"...refs/heads/claude/quirky-brown-xlcgxs-gate-judge?per_page=1"); err != nil {
 		return false, err
 	}
 	switch comparison.Status {

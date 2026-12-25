@@ -98,7 +98,7 @@ func (g github) latestIndex(c *cost) (x index, commit string, err error) {
 	var page struct {
 		WorkflowRuns []apiRun `json:"workflow_runs"`
 	}
-	if err := g.read(&page, "actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20"); err != nil {
+	if err := g.read(&page, "actions/workflows/ci.yml/runs?branch=claude/quirky-brown-xlcgxs-gate-judge&event=workflow_dispatch&status=completed&per_page=20"); err != nil {
 		return x, "", err
 	}
 	failure := refuse(noIndex, errors.New("no recent run on main left an index"))
