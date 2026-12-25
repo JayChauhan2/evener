@@ -84,6 +84,28 @@ func TestParseGoTestJSONRecordsAPackageWithNoTests(t *testing.T) {
 	}
 }
 
+// TestParseGoTestJSONNamesTheTestsThatSkipped pins the row the input trace
+// reads: a skipped test keeps its TEST row and gets one that says it skipped.
+func TestParseGoTestJSONNamesTheTestsThatSkipped(t *testing.T) {
+	stream := `{"Action":"skip","Package":"example.com/mod","Test":"TestA","Elapsed":0}` + "\n" +
+		`{"Action":"pass","Package":"example.com/mod","Test":"TestB","Elapsed":0.1}` + "\n" +
+		`{"Action":"pass","Package":"example.com/mod","Elapsed":0.2}` + "\n"
+
+	rows, err := parseGoTestJSON(strings.NewReader(stream), []string{"example.com/mod"})
+	if err != nil {
+		t.Fatalf("parseGoTestJSON: %v", err)
+	}
+	var skipped []string
+	for _, row := range rows {
+		if strings.HasPrefix(row, "SKIP\t") {
+			skipped = append(skipped, row)
+		}
+	}
+	if !slices.Equal(skipped, []string{"SKIP\texample.com/mod\tTestA"}) || !rowsContain(rows, "TEST\texample.com/mod\tTestA\t0") {
+		t.Fatalf("rows:\n%s", strings.Join(rows, "\n"))
+	}
+}
+
 // TestParseGoTestJSONSkipsMalformedLines pins that one truncated or malformed
 // line does not abort the parse: the stream's completeness is proven by the
 // package inventory, not by every line being valid JSON.

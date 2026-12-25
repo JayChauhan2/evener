@@ -1372,12 +1372,51 @@ pass expires and why the shadow comes first.
 | An answer of GitHub's is cut short, or a clock is wrong | `TestWithoutEveryAnswerEveryCheckRuns`, `TestWhatIsUnknownOfARunStaysWithItsFiles`, `TestAPassFromTheFutureIsNoPass` |
 | There are more runs than GitHub lists at once | `TestABusyWeekIsListedWhole` |
 | A damaged index brings back what main's workflow and scripts used to be | `TestAnIndexThatCannotBeReadIsPassedOverForAnEarlierOne` |
-| A test reads a path that no literal in its source names: one it computes, or one a helper in another file walks | open |
+| A test reads a path that no literal in its source names: one it computes, or one a helper in another file walks | open for a day; the daily input trace finds it |
 | The runner image, the network, a package registry or a restored cache changes | open; a pass expires after 72 hours |
 | A check passes by luck, and nothing failed on those files yet | open |
 | A run more than 72 hours old is started again and fails | open |
 | Someone deletes a run | open; the index still holds its failures |
 | Main is quiet, and its last index is deleted | `TestTheIndexIsKeptAsLongAsItKeepsAFailure` |
+
+### The Daily Input Trace
+
+The rules above say what a lane reads without running it, so nothing in them
+notices a test that starts to read something else. `input-trace.yml` does. Once a
+day, and when somebody starts it by hand, it runs every lane whose results may be
+reused, except those that read the whole repository, under strace on main's
+newest commit. `evener-gate trace` takes the lanes' steps from `ci.yml`, so it
+runs what CI runs, and holds each file a step touched against what the rules
+count for the lane. A lane's trace fails when
+
+- a program read a file, asked for one, looked for one that is not there or
+  listed a folder, and a change there would reach the lane while no rule says so.
+  The log names the lane, the file and the program, with the one that started it;
+- a test skipped under strace and does not skip without it, since nobody then saw
+  what it reads. Every test that skipped runs again without strace to tell;
+- a step failed, or is one that `trace` cannot run as GitHub does: it uses an
+  action, a key or a condition that `cmd/evener-gate/trace_steps.go` does not
+  know.
+
+A failed trace is a failed run on main, as a failed nightly iPhone Board test is.
+**To clear one**, teach `cmd/evener-gate/reach.go` to count the file, or let the
+test name what it reads. Some touches are harmless, such as the go command asking
+for the size of a README beside the source it compiles.
+`cmd/evener-gate/trace_harmless.go` names each kind of those with its reason and
+the programs it is about, and the log says how many each left out. A new kind
+needs a case in `TestNoHarmlessKindHidesItsNeighbours`, together with touches
+that look like it and are reported.
+
+The trace says nothing of what a lane learns by other means than files of the
+checkout: the history, the environment, the network, the clock, and files
+elsewhere on the machine. It does not see a test that returns early instead of
+skipping, nor what the `rapid` replays of the fuzz lanes skip.
+
+`EVENER_STRACE_TESTS=1 go test ./internal/devtool/filetrace ./cmd/evener-gate`
+runs the tracer's own tests. To trace a lane by hand, commit first, since the
+rules look at the commit, and run
+`go run ./cmd/evener-gate/bin trace 'fuzz-parts/{agent,others}' fuzz-checks` on
+Linux with strace installed.
 
 ## CI Caches
 

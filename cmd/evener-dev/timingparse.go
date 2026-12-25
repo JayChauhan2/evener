@@ -11,6 +11,7 @@ package dev
 //
 //	PKG  <package>                     one per package terminal event
 //	TEST <package> <name> <seconds>    one per test AND subtest result
+//	SKIP <package> <name>              one more for each that skipped
 //	SUM  <package> <seconds>           the package's own wall time
 //	CPU  <package> <seconds>           its test binary's CPU time, when the
 //	                                   binary ran under test-cpu-exec
@@ -120,6 +121,9 @@ func parseGoTestJSON(r io.Reader, expected []string) ([]string, error) {
 						elapsed = *ev.Elapsed
 					}
 					rows = append(rows, "TEST\t"+ev.Package+"\t"+ev.Test+"\t"+formatSeconds(elapsed))
+					if ev.Action == "skip" {
+						rows = append(rows, "SKIP\t"+ev.Package+"\t"+ev.Test)
+					}
 				}
 			}
 		}

@@ -7,7 +7,8 @@
 // It decides nothing. CI runs every check, and beside them two jobs of
 // .github/workflows/ci.yml run this command: judge says which checks it would
 // have reused and which it would have run, and record sets each decision beside
-// the check's real result. tally adds those records up.
+// the check's real result. tally adds those records up. trace runs checks and
+// holds what they read against what the rules say they read.
 //
 // docs/developing-evener/testing.md ("The Shadow Gate") describes the rules.
 package gate
@@ -28,13 +29,14 @@ import (
 )
 
 // Run runs the command args name: judge and record in a job of the workflow
-// run GitHub's environment variables describe, tally anywhere.
+// run GitHub's environment variables describe, tally and trace anywhere.
 func Run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("evener-gate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(stderr, "usage: evener-gate judge|record [--repo DIR] --verdict FILE [--index FILE]")
 		_, _ = fmt.Fprintln(stderr, "       evener-gate tally --since DURATION")
+		_, _ = fmt.Fprintln(stderr, "       evener-gate trace [--repo DIR] LANE...")
 		flags.PrintDefaults()
 	}
 	repo := flags.String("repo", ".", "repository root; HEAD is the commit the run checked out")
@@ -60,6 +62,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	case (command == "judge" || command == "record") && *verdictFile != "" && flags.NArg() == 0:
 		job := shadowJob{github: hub, repo: *repo, verdict: *verdictFile, index: *indexFile, now: now}
 		err = job.run(command, stdout)
+	case command == "trace" && flags.NArg() > 0:
+		err = traceCommand(*repo, strings.Join(flags.Args(), " "), stdout)
 	default:
 		return usage()
 	}

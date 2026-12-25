@@ -1,0 +1,89 @@
+name: Input trace
+
+# Runs the lanes of ci.yml under strace, once a day on main, and fails when one
+# reads a file that no rule of cmd/evener-gate counts for it. See "The Daily
+# Input Trace" in docs/developing-evener/testing.md.
+on:
+  schedule:
+    - cron: "41 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The tracer's own tests. Those that need strace run nowhere else.
+  tracer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          go-cache-kind: tests-root
+
+      - name: Install strace
+        run: |
+          sudo timeout --kill-after=10s 5m apt-get update
+          sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends strace
+
+      - name: Test the tracer
+        env:
+          EVENER_STRACE_TESTS: "1"
+        run: go test ./internal/devtool/filetrace ./cmd/evener-gate
+
+  # A job's name says which lanes it covers. GitHub shortens a name of more than
+  # 100 characters.
+  trace:
+    name: trace / ${{ matrix.lanes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lanes: "web-unit", go-cache-kind: web-unit }
+          - { lanes: "web-browser", go-cache-kind: web-browser }
+          - { lanes: "native api-package", go-cache-kind: web-unit }
+          - { lanes: "static-build", go-cache-kind: static-build }
+          - { lanes: "lint-golangci", go-cache-kind: lint-golangci }
+          - { lanes: "lint-tagged", go-cache-kind: lint-tagged }
+          - { lanes: "fuzz-checks", go-cache-kind: fuzz-checks }
+          - { lanes: "race-root-parts/{hub-1,hub-2,hub-3,hub-4}", go-cache-kind: race-root-hub }
+          - { lanes: "race-root-parts/{cli,repo,index,internal,rest}", go-cache-kind: race-root-rest }
+          - { lanes: "race-module-shards/{agent-1,agent-2,agent-3,agent-subpackages}", go-cache-kind: race-agent }
+          - { lanes: "race-module-shards/nonagent", go-cache-kind: race-nonagent }
+          - { lanes: "tests-parts/{root-hub-1,root-hub-2,root-cli,root-repo,root-index,root-internal,root-rest}", go-cache-kind: tests-root }
+          - { lanes: "tests-parts/{agent-1,agent-2,nonroot-rest}", go-cache-kind: tests-nonroot }
+          - { lanes: "hub-integration", go-cache-kind: tests-root }
+          - { lanes: "fuzz-parts/{agent,others}", go-cache-kind: fuzz }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # It restores what ci.yml keeps and saves nothing.
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          go-cache-kind: ${{ matrix.go-cache-kind }}
+
+      - uses: ./.github/actions/enforcing-sandbox
+
+      - name: Install strace
+        run: sudo timeout --kill-after=10s 5m apt-get install --yes --no-install-recommends strace
+
+      - name: Install golangci-lint
+        if: startsWith(matrix.lanes, 'lint-')
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          make tools-golangci
+
+      - name: Trace the lanes
+        env:
+          LANES: ${{ matrix.lanes }}
+        run: |
+          go build -o "$RUNNER_TEMP/evener-gate" ./cmd/evener-gate/bin
+          "$RUNNER_TEMP/evener-gate" trace "$LANES"
