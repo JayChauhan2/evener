@@ -175,11 +175,11 @@ func TestAPathOnlyOneTreeHasCountsAgainstAResult(t *testing.T) {
 		edits map[string]*string
 		reads []string
 	}{
-		"a leaf package's source":       {map[string]*string{"agent/leaf/leaf.go": new(leaf + "\n// more\n")}, leafLanes},
-		"a source file one tree lacks":  {map[string]*string{"agent/leaf/leaf.go": nil}, leafLanes},
-		"a source file of another name": {map[string]*string{"agent/leaf/leaf.go": nil, "agent/leaf/renamed.go": new(leaf)}, leafLanes},
-		"a test one tree lacks":         {map[string]*string{"agent/session/session_test.go": nil}, leafLanes},
-		"a package one tree lacks":      {map[string]*string{"agent/fresh/fresh.go": new("package fresh\n")}, leafLanes},
+		"a leaf package's source":            {map[string]*string{"agent/leaf/leaf.go": new(leaf + "\n// more\n")}, leafLanes},
+		"a source file one tree lacks":       {map[string]*string{"agent/leaf/leaf.go": nil}, leafLanes},
+		"a source file of another name":      {map[string]*string{"agent/leaf/leaf.go": nil, "agent/leaf/renamed.go": new(leaf)}, leafLanes},
+		"a test one tree lacks":              {map[string]*string{"agent/session/session_test.go": nil}, leafLanes},
+		"a package one tree lacks":           {map[string]*string{"agent/fresh/fresh.go": new("package fresh\n")}, leafLanes},
 		"a file in a directory a test lists": {map[string]*string{"docs/plans/two.md": new("two\n")}, slices.Concat(wholeTree, fuzzLanes, agentTestLanes, agentRaceLanes)},
 		// The package that imports it is in another module, and still does.
 		"an imported package one tree lacks": {map[string]*string{"agent/extra/extra.go": nil}, slices.Concat(leafLanes, restPartLanes)},
