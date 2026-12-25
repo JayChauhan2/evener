@@ -168,6 +168,7 @@ func TestSourceInOtherLanguagesRunsEveryLaneOnlyBesideGoSource(t *testing.T) {
 		"docs/examples/server/add.c",
 		"docs/examples/server/add_amd64.s",
 		"docs/examples/server/add.syso",
+		"docs/examples/server/default.pgo",
 		"cmd/evener-hub/frontend/src/dev/fixtures/add.cpp",
 	} {
 		t.Run(changed, func(t *testing.T) {
