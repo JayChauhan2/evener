@@ -1126,11 +1126,10 @@ copies every tracked file), and so do the hub's tutorial tests, which name
 the root to build binaries and walk session state. The `repo` and hub parts of
 `race-root` and `tests` therefore run for every change; a change in the
 TypeScript trees reaches the hub anyway, which embeds the frontend. Every other
-part runs only for a change that reaches a package it tests or
-`cmd/evener-dev/gatebin`, the binary that runs its tests. That binary also holds
-the web gate and the repository audits, whose source names the TypeScript trees,
-so a TypeScript-only change runs those parts as well, although none of their
-tests reads it.
+part runs only for a change that reaches a package it tests, so a
+TypeScript-only change skips `race-module-shards`, the `cli` and `index` parts
+of `race-root`, and in `tests` the `root-cli` and `root-index` parts and every
+part outside the root module.
 `native` and `api-package` skip on a Go-only change that no TypeScript names,
 `web-unit` too when that change also misses `cmd/evener-dev/gatebin`, the
 binary the web gate runs on, and the Go lint lanes (`lint-golangci`,
@@ -1231,9 +1230,13 @@ every lane. TypeScript names a Go file by how its path ends, since a path is
 often joined from parts: `"x.go"` alone names every file of that name. A path
 that a template completes, such as `docs/on-${name}.md`, names its directory.
 `web-unit` and `web-browser` build commands and run none of their tests, so
-those tests are not read. The lanes whose tests the gate binary runs read
-whatever the packages in that binary are built from or name, the TypeScript
-trees among them. `lint-repository` and `go-dependency-review` read everything.
+those tests are not read. The lanes whose tests `cmd/evener-dev/gatebin` runs
+read what that binary is built from, and whatever those packages name: it holds
+the web gate and the repository audits, which name the TypeScript trees, so a
+change there runs every test lane, although none of the tests reads it. The pull
+request plan leaves the binary out. A lane that it skips wrongly still runs in
+the merge group, but nothing would run one that the gate reuses wrongly.
+`lint-repository` and `go-dependency-review` read everything.
 A file that a `//go:embed` pattern takes in is read by every lane that builds
 the embedding package and by the Go source lanes, whatever kind of file it is. A
 symbolic link, what it leads to, a submodule, C or assembly source beside Go

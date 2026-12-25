@@ -38,7 +38,6 @@ const (
 	cliPackage       = "cmd/evener"
 	devBinaryPackage = "cmd/evener-dev/bin"
 	gateBinary       = "cmd/evener-dev/gatebin"
-	sandboxPackage   = "agent/sandbox"
 )
 
 func inModule(moduleDir string) func(string, string) bool {
@@ -53,12 +52,6 @@ func anyPackage(string, string) bool { return true }
 
 func isPackage(dirs ...string) func(string, string) bool {
 	return func(dir, _ string) bool { return slices.Contains(dirs, dir) }
-}
-
-// orGateBinary adds the gate binary to the packages a lane runs, for the lanes
-// whose tests it runs.
-func orGateBinary(runs func(string, string) bool) func(string, string) bool {
-	return func(dir, m string) bool { return dir == gateBinary || runs(dir, m) }
 }
 
 // internalRootPackage is the root module's internal part.
@@ -79,10 +72,9 @@ func otherRootPackage(dir, moduleDir string) bool {
 // evener-dev web-e2e-server; static-build's make build compiles the frontend
 // into the hub. The per-cell lanes mirror make test's TEST_SCOPE and
 // TEST_ROOT_PART and make test-race's RACE_SCOPE, RACE_ROOT_PART and
-// RACE_AGENT_PART, and the gate binary runs the tests of them all; the root-repo
-// part also runs agent/sandbox's tests that need a real bwrap. web-unit and
-// native are matrix jobs whose cells split one suite, so each runs or skips
-// whole. make fuzz replays the seed corpus in every module.
+// RACE_AGENT_PART. web-unit and native are matrix jobs whose cells split one
+// suite, so each runs or skips whole. make fuzz replays the seed corpus in
+// every module.
 var catalog = []lane{
 	{job: "web-unit", typeScript: true, runsPackage: isPackage(gateBinary)},
 	{job: "web-browser", typeScript: true, runsPackage: isPackage(hubPackage, devBinaryPackage)},
@@ -92,30 +84,30 @@ var catalog = []lane{
 	{job: "lint-golangci", goSource: true},
 	{job: "lint-tagged", goSource: true},
 	{job: "fuzz-checks", goSource: true},
-	{job: "race-root-parts", cell: "hub-1", runsPackage: orGateBinary(isPackage(hubPackage))},
-	{job: "race-root-parts", cell: "hub-2", runsPackage: orGateBinary(isPackage(hubPackage))},
-	{job: "race-root-parts", cell: "hub-3", runsPackage: orGateBinary(isPackage(hubPackage))},
-	{job: "race-root-parts", cell: "hub-4", runsPackage: orGateBinary(isPackage(hubPackage))},
-	{job: "race-root-parts", cell: "cli", runsPackage: orGateBinary(isPackage(cliPackage))},
-	{job: "race-root-parts", cell: "repo", runsPackage: orGateBinary(isPackage(repoPackage))},
-	{job: "race-root-parts", cell: "index", runsPackage: orGateBinary(isPackage(indexPackage))},
-	{job: "race-root-parts", cell: "internal", runsPackage: orGateBinary(internalRootPackage)},
-	{job: "race-root-parts", cell: "rest", runsPackage: orGateBinary(otherRootPackage)},
-	{job: "race-module-shards", cell: "agent-1", runsPackage: orGateBinary(inModule("agent"))},
-	{job: "race-module-shards", cell: "agent-2", runsPackage: orGateBinary(inModule("agent"))},
-	{job: "race-module-shards", cell: "agent-3", runsPackage: orGateBinary(inModule("agent"))},
-	{job: "race-module-shards", cell: "agent-subpackages", runsPackage: orGateBinary(inModule("agent"))},
-	{job: "race-module-shards", cell: "nonagent", runsPackage: orGateBinary(outsideModules(".", "agent"))},
-	{job: "tests-parts", cell: "root-hub-1", runsPackage: orGateBinary(isPackage(hubPackage))},
-	{job: "tests-parts", cell: "root-hub-2", runsPackage: orGateBinary(isPackage(hubPackage))},
-	{job: "tests-parts", cell: "root-cli", runsPackage: orGateBinary(isPackage(cliPackage))},
-	{job: "tests-parts", cell: "root-repo", runsPackage: orGateBinary(isPackage(repoPackage, sandboxPackage))},
-	{job: "tests-parts", cell: "root-index", runsPackage: orGateBinary(isPackage(indexPackage))},
-	{job: "tests-parts", cell: "root-internal", runsPackage: orGateBinary(internalRootPackage)},
-	{job: "tests-parts", cell: "root-rest", runsPackage: orGateBinary(otherRootPackage)},
-	{job: "tests-parts", cell: "agent-1", runsPackage: orGateBinary(inModule("agent"))},
-	{job: "tests-parts", cell: "agent-2", runsPackage: orGateBinary(inModule("agent"))},
-	{job: "tests-parts", cell: "nonroot-rest", runsPackage: orGateBinary(outsideModules("."))},
+	{job: "race-root-parts", cell: "hub-1", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-2", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-3", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "hub-4", runsPackage: isPackage(hubPackage)},
+	{job: "race-root-parts", cell: "cli", runsPackage: isPackage(cliPackage)},
+	{job: "race-root-parts", cell: "repo", runsPackage: isPackage(repoPackage)},
+	{job: "race-root-parts", cell: "index", runsPackage: isPackage(indexPackage)},
+	{job: "race-root-parts", cell: "internal", runsPackage: internalRootPackage},
+	{job: "race-root-parts", cell: "rest", runsPackage: otherRootPackage},
+	{job: "race-module-shards", cell: "agent-1", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-2", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-3", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "agent-subpackages", runsPackage: inModule("agent")},
+	{job: "race-module-shards", cell: "nonagent", runsPackage: outsideModules(".", "agent")},
+	{job: "tests-parts", cell: "root-hub-1", runsPackage: isPackage(hubPackage)},
+	{job: "tests-parts", cell: "root-hub-2", runsPackage: isPackage(hubPackage)},
+	{job: "tests-parts", cell: "root-cli", runsPackage: isPackage(cliPackage)},
+	{job: "tests-parts", cell: "root-repo", runsPackage: isPackage(repoPackage)},
+	{job: "tests-parts", cell: "root-index", runsPackage: isPackage(indexPackage)},
+	{job: "tests-parts", cell: "root-internal", runsPackage: internalRootPackage},
+	{job: "tests-parts", cell: "root-rest", runsPackage: otherRootPackage},
+	{job: "tests-parts", cell: "agent-1", runsPackage: inModule("agent")},
+	{job: "tests-parts", cell: "agent-2", runsPackage: inModule("agent")},
+	{job: "tests-parts", cell: "nonroot-rest", runsPackage: outsideModules(".")},
 	{job: "hub-integration", runsPackage: isPackage(hubPackage)},
 	{job: "fuzz-parts", cell: "agent", runsPackage: anyPackage},
 	{job: "fuzz-parts", cell: "others", runsPackage: anyPackage},

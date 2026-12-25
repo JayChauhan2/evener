@@ -215,6 +215,21 @@ func TestToolchainAndBuildFilesRunEveryLane(t *testing.T) {
 	}
 }
 
+// Git writes a checkout as .gitattributes says, so one changes what lanes see
+// in files whose blobs stay the same. The go command looks for the marks of
+// other version control systems above each command it builds, and fails on one
+// inside a Git repository.
+func TestFilesThatSteerGitOrTheGoCommandRunEveryLaneFromAnyDirectory(t *testing.T) {
+	for _, dir := range []string{"docs", "cmd/evener-hub/frontend/src", "agent/leaf"} {
+		for _, name := range []string{".gitattributes", ".hg/store", ".svn/entries", ".fslckout", "_FOSSIL_"} {
+			changed := dir + "/" + name
+			t.Run(changed, func(t *testing.T) {
+				requireRuns(t, planFixture(t, changed), allLaneIDs()...)
+			})
+		}
+	}
+}
+
 // Go source that is not a workspace package's own source is read as data or
 // built as a fixture, so nothing proves which lane it reaches.
 func TestGoSourceOutsideWorkspacePackagesRunsEveryLane(t *testing.T) {
@@ -296,17 +311,14 @@ func TestDevBinaryDependencyRunsWebBrowser(t *testing.T) {
 	}, agentTestLanes, agentRaceLanes, restPartLanes, goSourceLanes)...)
 }
 
-// The gate binary runs the web unit checks, and the tests of every lane that
-// splits them, whichever package those are of.
-func TestGateBinaryDependencyRunsTheLanesItRuns(t *testing.T) {
-	split := slices.DeleteFunc(allLaneIDs(), func(id string) bool {
-		return !strings.HasPrefix(id, "race-") && !strings.HasPrefix(id, "tests-parts/")
-	})
+// The web unit gate runs on the gate binary, so the packages it imports reach
+// the web-unit lane.
+func TestGateBinaryDependencyRunsWebUnit(t *testing.T) {
 	requireRuns(t, planFixture(t, "internal/gatekit/gatekit.go"), slices.Concat([]string{
 		"fuzz-parts/agent",
 		"fuzz-parts/others",
 		"web-unit",
-	}, split, goSourceLanes)...)
+	}, internalPartLanes, restPartLanes, goSourceLanes)...)
 }
 
 // The hub's tests build ./cmd/evener, and agent/leaf's tests import

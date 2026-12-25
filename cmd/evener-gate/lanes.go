@@ -59,6 +59,7 @@ const (
 	runtimeBinaryPackage = "cmd/evener"
 	devBinaryPackage     = "cmd/evener-dev/bin"
 	gateBinaryPackage    = "cmd/evener-dev/gatebin"
+	sandboxPackage       = "agent/sandbox"
 )
 
 func isPackage(only string) func(string, string) bool {
@@ -70,8 +71,8 @@ func isPackage(only string) func(string, string) bool {
 // web-browser runs the Playwright E2E smoke suite against the built evener,
 // which serves the hub, and evener-dev web-e2e-server; static-build's make
 // build compiles the frontend into the hub. The pull request plan's catalog
-// says which packages each cell of the split test jobs runs. make fuzz replays
-// the seed corpus in every module.
+// says which packages' tests each cell of the split jobs runs, and make fuzz
+// replays the seed corpus in every module.
 var catalog = slices.Concat(
 	[]lane{
 		{job: "web-unit", typeScript: true, builds: []string{gateBinaryPackage}, provedBy: anyRun},
@@ -85,9 +86,9 @@ var catalog = slices.Concat(
 		{job: "fuzz-checks", goSource: true, provedBy: anyRun},
 		{job: "go-dependency-review", wholeTree: true, provedBy: noRun},
 	},
-	cellsOf("race-root-parts"),
-	cellsOf("race-module-shards"),
-	cellsOf("tests-parts"),
+	testCells("race-root-parts"),
+	testCells("race-module-shards"),
+	testCells("tests-parts"),
 	[]lane{
 		{job: "hub-integration", runsPackage: isPackage(hubPackage), provedBy: anyRun},
 		{job: "timing-budget", wholeTree: true, provedBy: noRun},
@@ -95,11 +96,26 @@ var catalog = slices.Concat(
 	cellsOf("fuzz-parts"),
 )
 
-// cellsOf are the lanes of a job that splits the Go tests by matrix cell.
+// cellsOf are the lanes of a job that splits the Go packages by matrix cell.
 func cellsOf(job string) []lane {
 	var lanes []lane
 	for _, c := range cilanes.Cells(job) {
 		lanes = append(lanes, lane{job: job, cell: c.Name, runsPackage: c.RunsPackage, provedBy: anyRun})
+	}
+	return lanes
+}
+
+// testCells are the lanes of such a job whose tests the gate binary runs. The
+// pull request plan leaves that binary out, because a lane it skips wrongly
+// still runs in the merge group; here nothing would run it. The root-repo cell
+// also runs agent/sandbox's tests that need a real bwrap.
+func testCells(job string) []lane {
+	lanes := cellsOf(job)
+	for i := range lanes {
+		lanes[i].builds = []string{gateBinaryPackage}
+		if own := lanes[i].runsPackage; lanes[i].id() == "tests-parts/root-repo" {
+			lanes[i].runsPackage = func(dir, m string) bool { return dir == sandboxPackage || own(dir, m) }
+		}
 	}
 	return lanes
 }
