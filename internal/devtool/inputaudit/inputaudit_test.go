@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/gittest"
@@ -144,12 +143,13 @@ func TestFindingsAreTheTouchedFilesWhoseChangeSkipsALane(t *testing.T) {
 func TestPlaceSortsPathsByWhoOwnsThem(t *testing.T) {
 	a := newAuditor(t, toyRepo(t, toyTest))
 	home := filepath.Join(a.scratch, "run")
-	seen := &trace{By: map[string]string{}, Paths: map[string]touchKind{
-		filepath.Join(a.root, "go.mod"):              didRead | didStat,
+	goMod := filepath.Join(a.root, "go.mod")
+	seen := &trace{By: map[string]map[string]touchKind{goMod: {"llm.test": didRead | didStat, "go list<make": didStat}}, Paths: map[string]touchKind{
+		goMod:                                        didRead | didStat,
 		filepath.Join(a.root, ".git", "index"):       didRead,
 		filepath.Join(home, "tmp", "x"):              didRead,
 		filepath.Join(a.goEnv["GOROOT"], "src", "x"): didRead,
-		"/etc/passwd": didRead,
+		"/etc/passwd":                                didRead,
 	}}
 	o := &Observation{}
 	a.place(o, seen, home)
@@ -158,8 +158,8 @@ func TestPlaceSortsPathsByWhoOwnsThem(t *testing.T) {
 			t.Errorf("paths = %q, want only %s", keys, name)
 		}
 	}
-	if how, _, _ := strings.Cut(o.Repo["go.mod"], " "); how != "rs" {
-		t.Errorf("access = %q", how)
+	if got, want := o.Repo["go.mod"], "rs go list<make:s, llm.test"; got != want {
+		t.Errorf("go.mod touched %q, want %q", got, want)
 	}
 }
 

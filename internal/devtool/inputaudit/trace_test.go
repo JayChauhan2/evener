@@ -27,6 +27,13 @@ func wantPaths(t *testing.T, seen *trace, want map[string]touchKind) {
 	}
 }
 
+func wantBy(t *testing.T, seen *trace, name string, want map[string]touchKind) {
+	t.Helper()
+	if !maps.Equal(seen.By[name], want) {
+		t.Errorf("%s touched by %v, want %v", name, seen.By[name], want)
+	}
+}
+
 func TestTraceReducesEachKindOfAccess(t *testing.T) {
 	seen := parse(t,
 		`10 execve("/bin/pkg.test", ["pkg.test", "-test.v"], 0x7ff /* 9 vars */) = 0`,
@@ -53,9 +60,7 @@ func TestTraceReducesEachKindOfAccess(t *testing.T) {
 		"/repo/pkg/lock":       didRead | didWrite,
 		"/repo/é>":             didRead,
 	})
-	if by := seen.By["/repo/data.txt"]; by != "pkg.test" {
-		t.Errorf("reader = %q", by)
-	}
+	wantBy(t, seen, "/repo/data.txt", map[string]touchKind{"pkg.test": didRead})
 	if !seen.Programs["/bin/pkg.test"] {
 		t.Errorf("programs = %v", seen.Programs)
 	}
@@ -84,9 +89,26 @@ func TestTraceFollowsWorkingDirectoriesAcrossProcesses(t *testing.T) {
 		"/bin/pkg.test": didRead, "/usr/bin/git": didRead, "/repo/other": didStat, "/repo/moved": didStat,
 		"/repo/pkg/beside": didStat, "/repo/pkg/mine": didStat, "/repo/other/theirs": didStat, "/repo/moved/shared": didStat,
 	})
-	if by := seen.By["/repo/other/theirs"]; by != "git ls-files<pkg.test" {
-		t.Errorf("reader = %q", by)
-	}
+	wantBy(t, seen, "/repo/other/theirs", map[string]touchKind{"git ls-files<pkg.test": didStat})
+}
+
+// A runner and a test it starts both touch the file: the first of them must not
+// hide the other, or a reader no rule knows passes for one a rule does.
+func TestTraceNamesEveryProgramThatTouchedAPath(t *testing.T) {
+	seen := parse(t,
+		`10 execve("/tmp/go-build1/exe/bin", ["bin", "dev", "hub-shards", "-v"], 0x7ff /* 9 vars */) = 0`,
+		`10 openat(AT_FDCWD</repo/pkg>, "both", O_RDONLY) = 3</repo/pkg/both>`,
+		`10 clone(child_stack=NULL, flags=CLONE_VM|CLONE_VFORK|SIGCHLD) = 11`,
+		`11 access("both", R_OK) = 0`,
+		`11 execve("/bin/pkg.test", ["pkg.test"], 0x7ff /* 9 vars */) = 0`,
+		`11 newfstatat(AT_FDCWD</repo/pkg>, "both", {st_mode=S_IFREG|0644, st_size=0, ...}, 0) = 0`,
+		`11 openat(AT_FDCWD</repo/pkg>, "both", O_WRONLY|O_TRUNC) = 3</repo/pkg/both>`,
+		`12 execve("/bin/late", ["late"], 0x7ff /* 9 vars */) = 0`,
+		`12 openat(AT_FDCWD</repo/pkg>, "both", O_RDONLY) = 3</repo/pkg/both>`,
+	)
+	wantBy(t, seen, "/repo/pkg/both", map[string]touchKind{
+		"evener-dev hub-shards": didRead | didStat, "pkg.test<evener-dev hub-shards": didStat | didWrite,
+	})
 }
 
 // The kernel gives a thread that executes a program its process's id, and
@@ -101,9 +123,7 @@ func TestTraceFollowsAProgramExecutedFromAThread(t *testing.T) {
 		`10 access("after", R_OK) = 0`,
 	)
 	wantPaths(t, seen, map[string]touchKind{"/bin/pkg.test": didRead, "/usr/bin/env": didRead, "/repo/pkg/after": didStat})
-	if by := seen.By["/repo/pkg/after"]; by != "env<pkg.test" {
-		t.Errorf("reader = %q", by)
-	}
+	wantBy(t, seen, "/repo/pkg/after", map[string]touchKind{"env<pkg.test": didStat})
 }
 
 // What a program learns from a file it touches can be nothing: git finds a

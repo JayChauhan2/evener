@@ -1157,7 +1157,9 @@ classifier.
   and fails when a test fails, since that test stopped short of what it reads.
   A process a test leaves running ends a second after the test does, and the
   audit names its program.
-- `AUDIT_ARGS="-json FILE"` keeps every observation, with what a file list
+- `AUDIT_ARGS="-json FILE"` keeps every observation: for each path, every
+  program that touched it and how, so what `evener-dev` itself opens in a lane
+  shows apart from what the tests it starts do. It also keeps what a file list
   cannot declare: paths outside the repository, git state, programs run,
   addresses reached, and variables the test process read. A trace shows
   neither the clock nor a variable a child process read.
