@@ -2,6 +2,7 @@ package evener_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -55,6 +56,10 @@ type cacheWorkflowStep struct {
 	Env  map[string]string `yaml:"env"`
 
 	ContinueOnError bool `yaml:"continue-on-error"`
+	// Background starts the step and goes on to the next one. WaitAll marks a
+	// step that only waits for every background step before it.
+	Background bool      `yaml:"background"`
+	WaitAll    yaml.Node `yaml:"wait-all"`
 }
 
 type cacheWorkflowJob struct {
@@ -281,9 +286,9 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 		parts int
 		fills []string
 	}{
-		"race-root-hub":  {4, []string{"go test -exec true ./cmd/evener", "go test -race -exec true ./server"}},
+		"race-root-hub":  {8, []string{"go test -exec true ./cmd/evener", "go test -race -exec true ./server"}},
 		"race-root-rest": {5, []string{"go test -race -exec true", "CGO_ENABLED=0 go build", "go test -trimpath"}},
-		"race-agent":     {4, []string{"go test -race -exec true ./...", "go build ."}},
+		"race-agent":     {7, []string{"go test -race -exec true ./...", "go build ."}},
 		"tests-root":     {7, []string{"go test -exec true ./...", "CGO_ENABLED=0 go build", "go test -trimpath"}},
 		"tests-nonroot":  {3, []string{"cd agent && go test -exec true ./... && go build .", "CGO_ENABLED=0 go build"}},
 		"fuzz":           {2, []string{"make fuzz FUZZ_PART=others"}},
@@ -301,6 +306,54 @@ func TestSplitLanesShareOneCacheKindWithOneSaver(t *testing.T) {
 				t.Errorf("Go cache kind %s: %v runs %q for the other parts, want %q", kind, k.savers, k.fills, fill)
 			}
 		}
+	}
+}
+
+// A job may restore the module cache itself, in the background, while
+// go-cache-restore unpacks the build cache. What a background step restores and
+// puts into the environment reaches only the steps after a wait for it, so a job
+// that restored no modules, or went on without waiting, would download them all
+// or save under no key.
+func TestBackgroundStepsAreWaitedFor(t *testing.T) {
+	split := 0
+	for _, path := range goCacheWorkflows {
+		for name, job := range readCacheWorkflow(t, path) {
+			for _, cell := range matrixCells(job) {
+				where := path + " " + name + " " + strings.Join(slices.Collect(maps.Values(cell)), ",")
+				modules, apart, waiting := 0, 0, ""
+				for _, step := range job.Steps {
+					if !stepRunsInCell(step, cell) {
+						continue
+					}
+					switch step.Uses {
+					case "./.github/actions/go-modules-restore":
+						modules++
+					case "./.github/actions/go-cache-restore":
+						if step.With["modules"] == "false" {
+							apart++
+						}
+					}
+					switch {
+					case step.Background:
+						waiting = cmp.Or(step.Name, step.Uses)
+					case step.WaitAll.Kind != 0:
+						waiting = ""
+					case waiting != "" && (strings.Contains(step.Run, "make ") || strings.Contains(step.Run, "go ")):
+						t.Errorf("%s: step %q runs without waiting for %q", where, step.Name, waiting)
+					}
+				}
+				if waiting != "" {
+					t.Errorf("%s: nothing waits for %q", where, waiting)
+				}
+				if modules != apart {
+					t.Errorf("%s: %d steps restore the module cache and %d build cache restores leave it to them", where, modules, apart)
+				}
+				split += apart
+			}
+		}
+	}
+	if split == 0 {
+		t.Error("no job restores its two Go caches side by side")
 	}
 }
 
@@ -452,6 +505,7 @@ func TestCacheSavesRunAfterAFailedStep(t *testing.T) {
 func TestCompositeActionDescriptionsHoldNoExpressions(t *testing.T) {
 	paths := []string{
 		".github/actions/go-cache-restore/action.yml",
+		".github/actions/go-modules-restore/action.yml",
 		".github/actions/go-cache-save/action.yml",
 		".github/actions/setup-toolchain/action.yml",
 		".github/actions/enforcing-sandbox/action.yml",
@@ -657,32 +711,25 @@ func TestCacheSavesReplaceTheirPredecessor(t *testing.T) {
 	// empty prefix, so pin the exported names too. The delete prefix leaves out
 	// the Go version: a toolchain bump must retire the old version's entries,
 	// not save beside them.
-	var resolved string
-	for _, step := range readActionSteps(t, ".github/actions/go-cache-restore/action.yml") {
-		if step.Name == "Resolve Go cache keys" {
-			resolved = step.Run
-		}
-	}
-	if resolved == "" {
-		t.Fatal("go-cache-restore has no key resolution step")
-	}
-	for variable, want := range map[string]string{
-		"GO_CACHE_DELETE_PREFIX":   "delete_prefix",
-		"GO_MODULES_DELETE_PREFIX": "modules_delete_prefix",
+	for action, variable := range map[string]string{
+		"go-cache-restore":   "GO_CACHE_DELETE_PREFIX",
+		"go-modules-restore": "GO_MODULES_DELETE_PREFIX",
 	} {
-		if !strings.Contains(resolved, "echo \""+variable+"=${"+want+"}\"") {
-			t.Errorf("go-cache-restore does not export %s from %s; a rename would leave the delete listing nothing:\n%s", variable, want, resolved)
+		var resolved string
+		for _, step := range readActionSteps(t, ".github/actions/"+action+"/action.yml") {
+			if strings.Contains(step.Run, variable+"=") {
+				resolved = step.Run
+			}
 		}
-	}
-	for line := range strings.SplitSeq(resolved, "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "delete_prefix=") &&
-			!strings.HasPrefix(strings.TrimSpace(line), "modules_delete_prefix=") {
-			continue
+		if !strings.Contains(resolved, "echo \""+variable+"=${delete_prefix}\"") {
+			t.Errorf("%s does not export %s from delete_prefix; a rename would leave the delete listing nothing:\n%s", action, variable, resolved)
 		}
-		// A toolchain bump must retire the previous version's entries rather
-		// than leave two whole fleets in the budget until the next prune.
-		if strings.Contains(line, "GOVERSION") {
-			t.Errorf("go-cache-restore's delete prefix carries GOVERSION: %s", strings.TrimSpace(line))
+		for line := range strings.SplitSeq(resolved, "\n") {
+			// A toolchain bump must retire the previous version's entries rather
+			// than leave two whole fleets in the budget until the next prune.
+			if strings.HasPrefix(strings.TrimSpace(line), "delete_prefix=") && strings.Contains(line, "GOVERSION") {
+				t.Errorf("%s's delete prefix carries GOVERSION: %s", action, strings.TrimSpace(line))
+			}
 		}
 	}
 	for _, save := range []string{"Save Go build cache", "Save Go module cache"} {

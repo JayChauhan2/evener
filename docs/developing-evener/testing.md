@@ -618,13 +618,13 @@ required aggregate job passes only when every part does:
 | required job | lanes | parts |
 | --- | --- | --- |
 | `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/5`, vitest's own shards |
-| | `web-browser` (`make test-web-browser`) | |
+| | `web-browser` (`make test-web-browser WEB_TYPECHECK=elsewhere`, because `checks` runs the typecheck) | |
 | `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
 | | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
-| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/4` to `hub-4/4`, `cli`, `repo`, `index`, `internal`, `rest` |
-| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
+| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index`, `internal`, `rest` |
+| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
 The native gate runs as `make test-native-checks` and two shards of `make
@@ -644,6 +644,18 @@ the selections add up to the whole; the runners' tests, and the frontend's
 `scripts/vitest-shards.test.mjs` for vitest's own shards, check that a selection
 runs what it names. A lane with one more part needs the matrix cell, the part
 count its step passes, and the cell's entry in `cmd/evener-cilanes/lanes.go`.
+
+Every part pays for its runner's setup and for compiling the whole test binary
+again, so a part more is worth it only in a lane that ends the run: today the
+race runs of `agent` and `cmd/evener-hub`.
+
+Inside a job, steps that do not need each other run side by side: a step with
+`background: true` lets the next one start, and `wait-all:` waits for every
+background step before it. What a background step restores, installs or puts into
+the environment reaches only the steps after that wait, and
+`TestBackgroundStepsAreWaitedFor` fails when a command that needs it comes
+first. The split Go lanes unpack the module cache beside the build cache this
+way.
 
 Every CI job carries a `timeout-minutes` of about three times its slowest green
 run, never under twenty minutes, so a hang ends in tens of minutes rather than
@@ -1207,8 +1219,8 @@ What is cached, and where it is saved:
   push (`go test -exec true` builds every test binary and runs none); what no job
   saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
   both.
-- **Go module cache, one entry for every kind**, `gomod-…`, saved by
-  `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
+- **Go module cache, one entry for every kind**, `gomod-…`, restored by
+  `.github/actions/go-modules-restore` and saved by `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
   module the entry lacks downloads it on each run.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
   `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary

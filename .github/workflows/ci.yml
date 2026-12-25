@@ -185,18 +185,24 @@ jobs:
           go-version-file: go.work
           cache: false
 
+      # The caches unpack while npm installs. A background step's results reach
+      # the steps after the wait for it.
       - uses: ./.github/actions/go-cache-restore
+        background: true
         with:
           kind: web-browser
 
-      - name: Install frontend dependencies
-        run: npm --prefix cmd/evener-hub/frontend ci
-
       - name: Cache Playwright browsers
+        background: true
         uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-1.56.1
+
+      - name: Install frontend dependencies
+        run: npm --prefix cmd/evener-hub/frontend ci
+
+      - wait-all:
 
       # Without --with-deps: the runner image has the libraries Chromium links,
       # and Playwright names a missing one instead of starting. It also leaves
@@ -205,8 +211,10 @@ jobs:
       - name: Install Playwright Chromium
         run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
 
+      # The typecheck takes two thirds of this build, and web-unit's checks part
+      # runs the same one for the same required check, `web`.
       - name: Build and run Playwright E2E smoke suite
-        run: make test-web-browser
+        run: make test-web-browser WEB_TYPECHECK=elsewhere
 
       - uses: ./.github/actions/go-cache-save
         if: ${{ !cancelled() }}
@@ -545,7 +553,10 @@ jobs:
           go-version-file: go.work
           cache: false
 
+      # The caches unpack while pip installs. A background step's results reach
+      # the steps after the wait for it.
       - uses: ./.github/actions/go-cache-restore
+        background: true
         with:
           kind: lint-repository
 
@@ -568,6 +579,8 @@ jobs:
           fi
           python3 -m pip install --disable-pip-version-check "pytest==$version"
 
+      - wait-all:
+
       - name: Install gitleaks
         run: |
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
@@ -576,7 +589,11 @@ jobs:
       - name: Lint repository structure, source audits, generated output, formatting, and secrets
         env:
           EVENER_GITLEAKS_REQUIRED: "1"
-        run: make lint-generated lint-naming lint-gofmt lint-goimports lint-internal lint-prompt-eval lint-package-imports lint-js-toolchain-pins lint-repo-audit secret-scan
+        # lint-generated runs first and alone, because it rewrites generated
+        # files that the others read. The rest only read the tree.
+        run: |
+          make lint-generated
+          make --jobs=4 --output-sync=target lint-naming lint-gofmt lint-goimports lint-internal lint-prompt-eval lint-package-imports lint-js-toolchain-pins lint-repo-audit secret-scan
 
       - name: Prove each module's go.mod is complete for an out-of-workspace consumer
         run: make lint-go-module-consumer
@@ -758,8 +775,8 @@ jobs:
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
   # The root module's race run in parts, each on its own runner (RACE_ROOT_PART
-  # in make/testing.mk): cmd/evener-hub's ~2100 mostly serial tests as four
-  # parts of 32 equally weighted shards, cmd/evener, the repository's own test
+  # in make/testing.mk): cmd/evener-hub's mostly serial tests as eight
+  # parts of 64 equally weighted shards, cmd/evener, the repository's own test
   # package, internal/transcriptindex, the other packages under internal/, and
   # the rest. On one 4-core runner they competed for the same cores under
   # -race's slowdown. `race-root`, the required check, passes only when every
@@ -771,7 +788,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [hub-1, hub-2, hub-3, hub-4, cli, repo, index, internal, rest]
+        part: [hub-1, hub-2, hub-3, hub-4, hub-5, hub-6, hub-7, hub-8, cli, repo, index, internal, rest]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_root_parts || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -796,14 +813,26 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-toolchain
+
+      # The Go module cache unpacks while the build cache does. A background
+      # step's results reach the steps after the wait for it.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
+
+      - uses: ./.github/actions/go-cache-restore
         if: ${{ startsWith(matrix.part, 'hub-') }}
         with:
-          go-cache-kind: race-root-hub
+          kind: race-root-hub
+          modules: "false"
 
-      - uses: ./.github/actions/setup-toolchain
+      - uses: ./.github/actions/go-cache-restore
         if: ${{ !startsWith(matrix.part, 'hub-') }}
         with:
-          go-cache-kind: race-root-rest
+          kind: race-root-rest
+          modules: "false"
+
+      - wait-all:
 
       # A dedicated runner's cores are all this job's, but the gate's
       # load-aware budgets read the one-minute load average, which on a fresh
@@ -814,14 +843,14 @@ jobs:
         env:
           PART: ${{ matrix.part }}
           ROOT_P: 4
-          HUB_SHARD_COUNT: 32
+          HUB_SHARD_COUNT: 64
           HUB_SHARD_CONCURRENCY: 4
           HUB_SHARD_PARALLEL: 2
           CLI_SHARD_CONCURRENCY: 4
           CLI_SHARD_PARALLEL: 2
         run: |
           case "$PART" in
-          hub-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/4" ;;
+          hub-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/8" ;;
           *) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART" ;;
           esac
 
@@ -875,10 +904,10 @@ jobs:
           echo "$RESULTS"
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
-  # The agent module's race run is split across four runners (RACE_AGENT_PART
-  # in make/testing.mk): agent-1 to agent-3 each run a third of the agent
-  # package's 12 equally weighted shards, and agent-subpackages the module's
-  # other packages. All four restore one `race-agent` cache kind, which
+  # The agent module's race run is split across seven runners (RACE_AGENT_PART
+  # in make/testing.mk): agent-1 to agent-6 each run a sixth of the agent
+  # package's 24 equally weighted shards, and agent-subpackages the module's
+  # other packages. All seven restore one `race-agent` cache kind, which
   # agent-1 saves for them, so they do not save duplicate builds per main push.
   # nonagent runs every other non-root module. `race-modules`, the required
   # check, passes only when every lane does.
@@ -889,7 +918,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [agent-1, agent-2, agent-3, agent-subpackages, nonagent]
+        scope: [agent-1, agent-2, agent-3, agent-4, agent-5, agent-6, agent-subpackages, nonagent]
         exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_module_shards || '[]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -903,26 +932,37 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-toolchain
+
+      # As in race-root, the two Go caches unpack side by side.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
+
+      - uses: ./.github/actions/go-cache-restore
         if: ${{ matrix.scope != 'nonagent' }}
         with:
-          go-cache-kind: race-agent
+          kind: race-agent
+          modules: "false"
 
-      - uses: ./.github/actions/setup-toolchain
+      - uses: ./.github/actions/go-cache-restore
         if: ${{ matrix.scope == 'nonagent' }}
         with:
-          go-cache-kind: race-nonagent
+          kind: race-nonagent
+          modules: "false"
+
+      - wait-all:
 
       # Sized to the runner, as race-root's hub lane is: the load-aware
       # budgets would read a fresh runner's checkout load and start too few.
       - name: Test (race detector — ${{ matrix.scope }})
         env:
           SCOPE: ${{ matrix.scope }}
-          AGENT_SHARD_COUNT: 12
+          AGENT_SHARD_COUNT: 24
           AGENT_SHARD_CONCURRENCY: 4
           AGENT_SHARD_PARALLEL: 3
         run: |
           case "$SCOPE" in
-          agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/3" ;;
+          agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/6" ;;
           agent-*) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}" ;;
           *) make test-race RACE_SCOPE="$SCOPE" ;;
           esac
@@ -992,18 +1032,30 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-toolchain
-        if: ${{ startsWith(matrix.scope, 'root-') }}
-        with:
-          go-cache-kind: tests-root
 
-      - uses: ./.github/actions/setup-toolchain
-        if: ${{ !startsWith(matrix.scope, 'root-') }}
-        with:
-          go-cache-kind: tests-nonroot
+      # As in race-root, the two Go caches unpack side by side.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
 
       - name: Prepare enforcing sandbox for root tests
         if: startsWith(matrix.scope, 'root-')
+        background: true
         uses: ./.github/actions/enforcing-sandbox
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ startsWith(matrix.scope, 'root-') }}
+        with:
+          kind: tests-root
+          modules: "false"
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ !startsWith(matrix.scope, 'root-') }}
+        with:
+          kind: tests-nonroot
+          modules: "false"
+
+      - wait-all:
 
       # These regressions need a real bwrap and unprivileged user namespaces,
       # which only the root parts provision; nonroot-rest runs the agent
@@ -1131,11 +1183,22 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/setup-toolchain
-        with:
-          go-cache-kind: tests-root
+
+      # As in race-root, the two Go caches unpack side by side.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
 
       - name: Prepare enforcing sandbox
+        background: true
         uses: ./.github/actions/enforcing-sandbox
+
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          kind: tests-root
+          modules: "false"
+
+      - wait-all:
 
       - name: Hub integration tests
         run: make test-hub-integration

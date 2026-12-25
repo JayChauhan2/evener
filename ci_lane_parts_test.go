@@ -303,6 +303,48 @@ func TestCIWebUnitLanesRunTheWholeGateOnce(t *testing.T) {
 	}
 }
 
+// The browser lane builds the frontend without its typecheck, which web-unit's
+// checks part runs for the same required check. Nothing else may be missing from
+// that build, and every other build keeps the typecheck.
+func TestCIBrowserLaneLeavesOutOnlyTheTypecheck(t *testing.T) {
+	data, err := os.ReadFile("cmd/evener-hub/frontend/package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		t.Fatal(err)
+	}
+	whole, bundle := strings.Split(pkg.Scripts["build"], " && "), strings.Split(pkg.Scripts["build:bundle"], " && ")
+	rest := slices.DeleteFunc(slices.Clone(whole), func(command string) bool { return command == pkg.Scripts["typecheck"] })
+	if len(rest) != len(whole)-1 || !slices.Equal(rest, bundle) {
+		t.Errorf("build runs %q and build:bundle %q, want the typecheck %q as their only difference", whole, bundle, pkg.Scripts["typecheck"])
+	}
+
+	script := regexp.MustCompile(`npm run build\S*`)
+	cells := laneCells(t, "web-browser", "test-web-browser")
+	if got, want := script.FindAllString(makeRecipe(t, cells[0]), -1), []string{"npm run build:bundle"}; !slices.Equal(got, want) {
+		t.Errorf("the browser lane builds the frontend with %q, want %q", got, want)
+	}
+	makePath, err := exec.LookPath("make")
+	if err != nil {
+		t.Skipf("make is not on PATH: %v", err)
+	}
+	if got, want := script.FindAllString(makeTargetsDryRun(t, makePath, "build-web"), -1), []string{"npm run build"}; !slices.Equal(got, want) {
+		t.Errorf("make build-web builds the frontend with %q, want %q", got, want)
+	}
+
+	// web is what makes the two lanes one check.
+	needs, _ := readWorkflow(t, ".github/workflows/ci.yml").Jobs["web"].Needs.([]any)
+	for _, lane := range []string{"web-unit", "web-browser"} {
+		if !slices.Contains(needs, any(lane)) {
+			t.Errorf("web needs %v, want %s among them", needs, lane)
+		}
+	}
+}
+
 // npmRunScripts lists the scripts a package.json script runs, and fails when it
 // runs anything else.
 func npmRunScripts(t *testing.T, dir, script string) []string {
