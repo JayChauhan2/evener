@@ -24,7 +24,7 @@ The workflow runs these lanes side by side, each on its own macOS runner:
 | --- | --- |
 | `distribution` | The signing and TestFlight controls hold against a local Apple API fixture, and the design boards match their sources. |
 | `kit` | Every `EvenerKit` test, one at a time. |
-| `pairing` | The Swift client pairs with a hub built from the same commit and loads its empty Board. |
+| `pairing` | Against a hub built from the same commit, the Swift client pairs, loads the empty Board, reconnects, and reads and edits settings. |
 | `archive` | The app and share extension archive in Release and the bundles carry the shipping identity. |
 | `simulator` | In a new iPhone Duo simulator: opening a session and sending a line, and in a second runner the share and view tests. |
 
@@ -48,9 +48,14 @@ runs whenever a change that starts the workflow also holds a path outside
 workflow. If it breaks pairing, that shows on the next change that runs the
 lane.
 
-Every lane builds from scratch. Each prints how long its compile took apart
-from how long its tests took. The simulator starts only after the build: the
-two at once take longer on a runner with three cores than one after the other.
+A push to main builds every lane from scratch and saves what the archive and
+simulator lanes compiled. On a pull request and in a merge group those two
+start from the newest saved build and compile what differs, then run all of
+their checks. A dispatched run builds from scratch
+([Saved iPhone Builds](../../developing-evener/testing.md#saved-iphone-builds)).
+Each lane prints how long its compile took apart from how long its tests took.
+The simulator starts only after the build: the two at once take longer on a
+runner with three cores than one after the other.
 
 The [nightly Board workflow](../../../.github/workflows/ios-board-nightly.yml)
 runs the full `BoardTests` class on a fresh iPhone Duo at 10:23 UTC. Pushes,
@@ -79,6 +84,18 @@ upload. The lane records a receipt when Apple processes the exact build, the
 configured internal group can see it, and the English (US) What to Test text
 matches the archived release notes. A dispatch with `recovery_run_id` checks
 the original artifact and Apple receipt without uploading another build.
+
+The release workflows read the Apple signing certificates, provisioning
+profiles and App Store Connect key from the `apple-release` GitHub Environment,
+which admits only `main` and `v*` tags. That policy covers only the
+Environment's own secrets, so store Apple credentials nowhere else. Every job
+that reads them (TestFlight's archive and recovery jobs, and macOS signing in
+the [binaries workflow](../../../.github/workflows/binaries.yml)) declares that
+Environment. Before signing or uploading, the archive and macOS signing jobs
+run `scripts/ops/verify-commit-on-main.sh` on the commit they build, and the
+recovery job runs it on the original run's commit when that run was a tag push.
+A branch dispatch of the binaries workflow still builds unsigned artifacts and
+skips signing.
 
 Apple associates uploads with an existing record using the app's bundle ID
 and version. [Apple's build upload guide](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)

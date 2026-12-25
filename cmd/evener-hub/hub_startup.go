@@ -110,9 +110,11 @@ func publishEndpoint(web *WebServer, endpoint EndpointConfig, configIdentity, hu
 
 // announceHub tells the operator where the hub is listening and how to sign in.
 func announceHub(
+	ctx context.Context,
 	stderr io.Writer,
 	record hubendpoint.Record,
-	runDir, hubStateRoot, authToken string,
+	runDir, hubStateRoot string,
+	createSignInCode func(context.Context) (path string, expires time.Time),
 	hostname func() (string, error),
 	dist fs.FS,
 ) {
@@ -122,14 +124,14 @@ func announceHub(
 	if origin, originErr := browserLoginOrigin(record, hostname); originErr == nil {
 		log.Info(fmt.Sprintf("Browser address: %s (local: %s)", origin, record.LocalURL))
 		if isTerminalWriter(stderr) {
-			link := hubedge.AuthURLFor(origin, authToken)
-			log.Info("Private sign-in link (treat as a password): " + link)
+			path, _ := createSignInCode(ctx)
+			log.Info("Private sign-in link (signs in one browser, within ten minutes): " + origin + path)
 		}
 	} else {
 		log.Info(fmt.Sprintf("cannot advertise browser origin: %v", originErr))
 	}
 	log.Info("Keep this terminal running while you use Evener in the browser.")
-	log.Info("retrieve a browser login URL deliberately with evener hub login-url [--config PATH]; treat it as a password")
+	log.Info("get a new sign-in link at any time with evener hub login-url [--config PATH]; keep it private")
 	log.Info(fmt.Sprintf("Auth token file: %s (use as Authorization: Bearer ... for scripted clients)", filepath.Join(hubStateRoot, hubedge.TokenFileName)))
 	warnUnbuiltWebApp(stderr, dist)
 }
@@ -324,12 +326,8 @@ func loadHubRuntime(opts hubOptions, stderr io.Writer, deps mainDeps) (*hubRunti
 		r.logf("%v", err)
 		return nil, err
 	}
-	for _, root := range []string{defaultStateRoot, cfg.HubStateRoot} {
-		if err := userdirs.EnsurePrivateStateRoot(root); err != nil {
-			r.logf("%v", err)
-			return nil, err
-		}
-	}
+	userdirs.PrepareStateDir(defaultStateRoot)
+	userdirs.PrepareStateDir(cfg.HubStateRoot)
 	// Stamp the build User-Agent once: previously every registry-client
 	// construction rewrote this process global per request, racing
 	// in-flight Codex requests. Fetch paths now bind scoped
@@ -517,6 +515,11 @@ func (r *hubRuntime) loadProviders() error {
 	r.hubReg = hubcore.NewProviderRegistry(r.deps.loadRegistry)
 	if err := r.hubReg.Reload(); err != nil {
 		r.logf("providers config: %v — starting with implicit instances only", err)
+	}
+	// Created before any session starts: a Linux sandbox masks only files that
+	// exist when it is spawned. A failure is the providers pane's to report.
+	if reg := r.hubReg.Get(); reg != nil {
+		_ = endpointFingerprintKey(reg.StateRoot())
 	}
 	resolvedEvenerBinary := resolveEvenerBinaryPath(r.opts.evenerBinary, currentExecutable(), exec.LookPath)
 	if r.opts.evenerBinary == "" && resolvedEvenerBinary != "" && resolvedEvenerBinary != "evener" {
@@ -794,6 +797,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 		RunDir:                    r.runDir,
 		SpawnTimeout:              cfg.SpawnTimeout,
 		DaemonIdleTimeout:         cfg.DaemonIdleTimeout,
+		PeerMessaging:             cfg.PeerMessaging,
 		PastIndexPath:             sessionSearchDBPath(r.pastIndexDB),
 		Roster:                    r.roster,
 		Past:                      r.past,

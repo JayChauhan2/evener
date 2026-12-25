@@ -1,7 +1,6 @@
 package evener_test
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -304,6 +303,48 @@ func TestCIWebUnitLanesRunTheWholeGateOnce(t *testing.T) {
 	}
 }
 
+// The browser lane builds the frontend without its typecheck, which web-unit's
+// checks part runs for the same required check. Nothing else may be missing from
+// that build, and every other build keeps the typecheck.
+func TestCIBrowserLaneLeavesOutOnlyTheTypecheck(t *testing.T) {
+	data, err := os.ReadFile("cmd/evener-hub/frontend/package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pkg struct {
+		Scripts map[string]string `json:"scripts"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		t.Fatal(err)
+	}
+	whole, bundle := strings.Split(pkg.Scripts["build"], " && "), strings.Split(pkg.Scripts["build:bundle"], " && ")
+	rest := slices.DeleteFunc(slices.Clone(whole), func(command string) bool { return command == pkg.Scripts["typecheck"] })
+	if len(rest) != len(whole)-1 || !slices.Equal(rest, bundle) {
+		t.Errorf("build runs %q and build:bundle %q, want the typecheck %q as their only difference", whole, bundle, pkg.Scripts["typecheck"])
+	}
+
+	script := regexp.MustCompile(`npm run build\S*`)
+	cells := laneCells(t, "web-browser", "test-web-browser")
+	if got, want := script.FindAllString(makeRecipe(t, cells[0]), -1), []string{"npm run build:bundle"}; !slices.Equal(got, want) {
+		t.Errorf("the browser lane builds the frontend with %q, want %q", got, want)
+	}
+	makePath, err := exec.LookPath("make")
+	if err != nil {
+		t.Skipf("make is not on PATH: %v", err)
+	}
+	if got, want := script.FindAllString(makeTargetsDryRun(t, makePath, "build-web"), -1), []string{"npm run build"}; !slices.Equal(got, want) {
+		t.Errorf("make build-web builds the frontend with %q, want %q", got, want)
+	}
+
+	// web is what makes the two lanes one check.
+	needs, _ := readWorkflow(t, ".github/workflows/ci.yml").Jobs["web"].Needs.([]any)
+	for _, lane := range []string{"web-unit", "web-browser"} {
+		if !slices.Contains(needs, any(lane)) {
+			t.Errorf("web needs %v, want %s among them", needs, lane)
+		}
+	}
+}
+
 // npmRunScripts lists the scripts a package.json script runs, and fails when it
 // runs anything else.
 func npmRunScripts(t *testing.T, dir, script string) []string {
@@ -496,8 +537,8 @@ func TestCILintLanesRunTheWholeLintOnce(t *testing.T) {
 }
 
 // runTimingBudgetStep runs the timing-budget job's check over the rows files in
-// dir, given the results of the lanes that measure.
-func runTimingBudgetStep(t *testing.T, dir, testsResult, webResult string) (string, error) {
+// dir.
+func runTimingBudgetStep(t *testing.T, dir, webResult string) (string, error) {
 	t.Helper()
 	job := readCacheWorkflow(t, ".github/workflows/ci.yml")["timing-budget"]
 	index := slices.IndexFunc(job.Steps, func(step cacheWorkflowStep) bool { return step.Env["ROWS_DIR"] != "" })
@@ -505,16 +546,15 @@ func runTimingBudgetStep(t *testing.T, dir, testsResult, webResult string) (stri
 		t.Fatal("timing-budget has no step reading ROWS_DIR")
 	}
 	cmd := exec.Command("bash", "-e", "-c", job.Steps[index].Run)
-	cmd.Env = timingScriptEnv(t, t.TempDir(), "ROWS_DIR="+dir, "TESTS_RESULT="+testsResult, "WEB_RESULT="+webResult)
+	cmd.Env = timingScriptEnv(t, t.TempDir(), "BUDGET_POLICY=--strict", "ROWS_DIR="+dir, "WEB_RESULT="+webResult)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
 
 // A package split over runners is held to its whole budget: each part's rows
 // are within it, and only their sum shows the breach. The same holds for the
-// frontend suite's reports, and a lane that ran without leaving its rows
-// fails the check instead of leaving its tests out of the sum, while a skipped
-// one owes it none. A slow runner
+// frontend suite's reports, and a part that ran without leaving its rows
+// fails the check instead of leaving its tests out of the sum. A slow runner
 // scales the limits of the module it tested, whatever the other module's
 // runners measured, and one part far slower than its peers still fails.
 func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
@@ -535,8 +575,8 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 	}
 	hubPart := func(share float64) string { return row("/cmd/evener-hub", share) }
 	agentPart := func(share float64) string { return row("/agent", share) }
-	restPart := func(share float64) string {
-		return row("/agent/execenv", share) + row("/llm", 1.2*share) + row("/llm/registry", share)
+	restPart := func(share, execenv float64) string {
+		return row("/agent/execenv", execenv) + row("/agent/doctor", share) + row("/agent/sandbox", share) + row("/llm", 0.5*share) + row("/llm/registry", 0.8*share)
 	}
 	const (
 		hub1, hub2     = "gate-timing-root-hub-1.tsv", "gate-timing-root-hub-2.tsv"
@@ -550,98 +590,33 @@ func TestTimingBudgetAddsUpTheRowsOfASplitLane(t *testing.T) {
 			share*budget.WallPackages["web"]*1000)
 	}
 	for _, tc := range []struct {
-		name                   string
-		files                  map[string]string
-		testsResult, webResult string
-		wantOK                 bool
+		name      string
+		files     map[string]string
+		webResult string
+		wantOK    bool
 	}{
-		{"parts within the budget together", map[string]string{hub1: hubPart(0.5), hub2: hubPart(0.5)}, "success", "skipped", true},
-		{"parts over the budget only together", map[string]string{hub1: hubPart(0.9), hub2: hubPart(0.9)}, "success", "skipped", false},
-		{"a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(0.6), nonrootRest: restPart(1.35)}, "success", "skipped", true},
-		{"one slow part on a slow runner's run", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(1.8), nonrootRest: restPart(1.35)}, "success", "skipped", false},
-		{"one slow part", map[string]string{rootRest: rootPackages, agent1: agentPart(0.3), agent2: agentPart(1.3), nonrootRest: restPart(0.9)}, "success", "skipped", false},
-		{"reports within the budget together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.5), "2.json": webPart(0.5)}, "success", "success", true},
-		{"reports over the budget only together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.9), "2.json": webPart(0.9)}, "success", "success", false},
-		{"no reports from a suite that ran", map[string]string{hub1: hubPart(0.5)}, "success", "success", false},
-		{"no rows from the tests that ran", nil, "success", "skipped", false},
-		{"no rows from tests that failed", nil, "failure", "skipped", false},
-		{"no rows from the tests beside a suite's reports", map[string]string{"1.json": webPart(0.5)}, "success", "success", false},
-		{"reports alone, the tests skipped", map[string]string{"1.json": webPart(0.5)}, "skipped", "success", true},
-		{"reports over the budget, the tests skipped", map[string]string{"1.json": webPart(1.8)}, "skipped", "success", false},
-		{"no reports from a suite that ran alone", nil, "skipped", "success", false},
-		{"every lane skipped", nil, "skipped", "skipped", true},
+		{"parts within the budget together", map[string]string{hub1: hubPart(0.5), hub2: hubPart(0.5)}, "skipped", true},
+		{"parts over the budget only together", map[string]string{hub1: hubPart(0.9), hub2: hubPart(0.9)}, "skipped", false},
+		{"a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 1.6)}, "skipped", true},
+		{"a dearer package on a slow runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1.4, 2.3)}, "skipped", false},
+		{"a dearer package on a normal runner", map[string]string{rootRest: rootPackages, agent1: agentPart(0.25), agent2: agentPart(0.25), nonrootRest: restPart(1, 1.6)}, "skipped", false},
+		{"one slow part on a slow runner's run", map[string]string{rootRest: rootPackages, agent1: agentPart(0.6), agent2: agentPart(1.8), nonrootRest: restPart(1.4, 1.4)}, "skipped", false},
+		{"one slow part", map[string]string{rootRest: rootPackages, agent1: agentPart(0.3), agent2: agentPart(1.3), nonrootRest: restPart(0.9, 0.9)}, "skipped", false},
+		{"reports within the budget together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.5), "2.json": webPart(0.5)}, "success", true},
+		{"reports over the budget only together", map[string]string{hub1: hubPart(0.5), "1.json": webPart(0.9), "2.json": webPart(0.9)}, "success", false},
+		{"no reports from a suite that ran", map[string]string{hub1: hubPart(0.5)}, "success", false},
+		{"no rows at all", nil, "skipped", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, content := range tc.files {
 				writeTestFile(t, filepath.Join(dir, name), []byte(content), 0o644)
 			}
-			out, err := runTimingBudgetStep(t, dir, tc.testsResult, tc.webResult)
+			out, err := runTimingBudgetStep(t, dir, tc.webResult)
 			if (err == nil) != tc.wantOK {
 				t.Errorf("timing budget: %v, want success = %v\n%s", err, tc.wantOK, out)
 			}
 		})
-	}
-}
-
-// A merge group runs no timing-budget, so the checks that need it accept that
-// one skip there. Any other event's skip, and any other lane's, fails them.
-func TestOnlyAMergeGroupSkipsTheTimingBudget(t *testing.T) {
-	if _, err := exec.LookPath("jq"); err != nil {
-		t.Skipf("jq not installed: %v", err)
-	}
-	workflow := readWorkflow(t, ".github/workflows/ci.yml")
-	if got, want := workflow.Jobs["timing-budget"].If, "${{ !cancelled() && github.event_name != 'merge_group' }}"; got != want {
-		t.Errorf("timing-budget if = %q, want %q", got, want)
-	}
-	needing := map[string][]string{}
-	for name, job := range workflow.Jobs {
-		var needs []string
-		list, _ := job.Needs.([]any)
-		for _, need := range list {
-			lane, _ := need.(string)
-			needs = append(needs, lane)
-		}
-		if slices.Contains(needs, "timing-budget") {
-			needing[name] = needs
-		}
-	}
-	if got := slices.Sorted(maps.Keys(needing)); !slices.Equal(got, []string{"tests", "web"}) {
-		t.Fatalf("%v need timing-budget, want tests and web", got)
-	}
-	for name, needs := range needing {
-		passes := func(event string, results map[string]string) bool {
-			lanes := map[string]any{}
-			for _, need := range needs {
-				lanes[need] = map[string]any{"result": cmp.Or(results[need], "success"), "outputs": map[string]string{}}
-			}
-			data, err := json.Marshal(lanes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command("bash", "-e", "-c", workflow.Jobs[name].Steps[0].Run)
-			cmd.Env = append(os.Environ(), "RESULTS="+string(data), "REQUIRE_LANES="+workflow.Env["REQUIRE_LANES"], "GITHUB_EVENT_NAME="+event)
-			return cmd.Run() == nil
-		}
-		other := needs[slices.IndexFunc(needs, func(need string) bool { return need != "changes" && need != "timing-budget" })]
-		for _, event := range []string{"merge_group", "pull_request", "push", "workflow_dispatch"} {
-			group := event == "merge_group"
-			for _, c := range []struct {
-				results map[string]string
-				want    bool
-			}{
-				{nil, true},
-				{map[string]string{"timing-budget": "skipped"}, group},
-				{map[string]string{"timing-budget": "skipped", "changes": "skipped"}, group},
-				{map[string]string{"timing-budget": "failure"}, false},
-				{map[string]string{"timing-budget": "cancelled"}, false},
-				{map[string]string{"timing-budget": "skipped", other: "skipped"}, false},
-			} {
-				if got := passes(event, c.results); got != c.want {
-					t.Errorf("%s on %s with %v passes = %t, want %t", name, event, c.results, got, c.want)
-				}
-			}
-		}
 	}
 }
 

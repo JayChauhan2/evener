@@ -1,415 +1,1488 @@
 name: CI
-'on':
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # GitHub sometimes drops a PR's pull_request events entirely (see
+  # scripts/ops/pr-ci-watchdog.sh), and a workflow without this trigger cannot
+  # be re-dispatched for the pushed head.
   workflow_dispatch:
     inputs:
       base:
+        description: "Base SHA or ref for the Go dependency review"
         required: false
       acknowledged:
+        description: "A reviewer acknowledged the Go dependency changes"
         type: boolean
         default: false
+  # The merge queue tests each queued PR on top of main and the PRs ahead of
+  # it, and main requires the same checks on that candidate.
+  merge_group:
+    types: [checks_requested]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
+
 env:
-  REQUIRE_LANES: "(.changes.outputs.skip // \"\") as $s | ((if .changes.result == \"success\" and $s != \"\" then $s | fromjson else [] end)\n  + (if env.GITHUB_EVENT_NAME == \"merge_group\" then [\"timing-budget\"] else [] end)) as $skipped\n| del(.changes) | to_entries | all(.value.result == \"success\" or (.value.result == \"skipped\" and (.key as $job | $skipped | any(. == $job))))"
-defaults:
-  run:
-    shell: bash
+  # The verdict of every aggregate job below (web, static, race-root,
+  # race-modules, tests, fuzz), read from toJSON(needs): each lane succeeded, or
+  # was skipped because the changes job named it. A skip nothing named (a
+  # cancelled run, or any skip in a merge group or on main, where changes
+  # names none) fails the aggregate.
+  REQUIRE_LANES: >-
+    (.changes.outputs.skip // "") as $s
+    | (if .changes.result == "success" and $s != "" then $s | fromjson else [] end) as $skipped
+    | del(.changes) | to_entries
+    | all(.value.result == "success" or (.value.result == "skipped" and (.key as $job | $skipped | any(. == $job))))
+
 jobs:
-  web-browser:
+  # On a pull request, names the lanes the change cannot reach, as
+  # cmd/evener-cilanes decides them (docs/developing-evener/testing.md, "Pull
+  # Requests Skip Lanes a Change Cannot Reach"). `skip` lists whole jobs, and
+  # each exclude_* output lists matrix cells to drop. Every lane runs in a
+  # merge group and on main, where this job is skipped, and when it fails:
+  # its outputs are then empty, so nothing is skipped. Those runs keep
+  # main safe from a wrong skip, which can only bounce a pull request in the
+  # merge queue.
+  changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    permissions:
-      contents: read
+    timeout-minutes: 20
+    outputs:
+      skip: ${{ steps.plan.outputs.skip }}
+      exclude_race_root_parts: ${{ steps.plan.outputs.exclude_race_root_parts }}
+      exclude_race_module_shards: ${{ steps.plan.outputs.exclude_race_module_shards }}
+      exclude_tests_parts: ${{ steps.plan.outputs.exclude_tests_parts }}
+      exclude_fuzz_parts: ${{ steps.plan.outputs.exclude_fuzz_parts }}
     steps:
-    - uses: actions/checkout@v7
-      with:
-        persist-credentials: false
-        ref: 96a9a3f64ba0868617f323ceca1ebe2cfaab6692
-    - uses: actions/setup-node@v7.2.0
-      with:
-        node-version: '22'
-    - uses: actions/setup-go@v7.1.0
-      with:
-        go-version-file: go.work
-        cache: false
-    - uses: ./.github/actions/go-cache-restore
-      with:
-        kind: web-browser
-    - name: Install frontend dependencies
-      run: 'set -euo pipefail
+      # The pull request's merge commit and its first parent, the base it
+      # merges onto: HEAD^1...HEAD is exactly what the merge changes.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
-        code=0; s=$EPOCHREALTIME
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
 
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
+      - id: plan
+        run: go run ./cmd/evener-cilanes/bin --base HEAD^1 >> "$GITHUB_OUTPUT"
 
-        echo "EXIT web-browser step 4 [Install frontend dependencies] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-      env:
-        STEP: npm --prefix cmd/evener-hub/frontend ci
-    - name: Cache Playwright browsers
-      uses: actions/cache@v6
-      with:
-        path: ~/.cache/ms-playwright
-        key: ${{ runner.os }}-playwright-1.56.1
-    - name: Install Playwright Chromium
-      run: 'set -euo pipefail
-
-        code=0; s=$EPOCHREALTIME
-
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
-
-        echo "EXIT web-browser step 6 [Install Playwright Chromium] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-      env:
-        STEP: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
-    - name: Build and run Playwright E2E smoke suite
-      run: 'set -euo pipefail
-
-        code=0; s=$EPOCHREALTIME
-
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
-
-        echo "EXIT web-browser step 7 [Build and run Playwright E2E smoke suite] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-      env:
-        STEP: make test-web-browser
-    - name: Fonts and libraries
-      if: always()
-      run: 'set -euo pipefail
-
-        fc-list | wc -l | sed "s/^/FONTS /"
-
-        b=$(ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell)
-
-        ldd "$b" > /tmp/ldd; echo "LDD exit $?"; n=$(grep -c "not found" /tmp/ldd || [ $? -eq 1 ]); echo "LDD missing $n"
-
-        '
-    - name: Upload Playwright failure report and traces
-      if: failure() || cancelled()
-      uses: actions/upload-artifact@v7
-      with:
-        name: p20-${{ matrix.n }}-playwright-e2e-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
-        path: 'cmd/evener-hub/frontend/playwright-report/
-
-          cmd/evener-hub/frontend/test-results/
-
-          '
-        retention-days: 7
-        if-no-files-found: ignore
-    name: web-browser / ${{ matrix.n }}
+  # Every job carries a timeout-minutes of about three times its slowest green
+  # run, never under 20, so a hang ends in tens of minutes instead of at the
+  # hosted runner's six-hour limit. They are backstops, not budgets: the timing
+  # ratchet polices speed, and a hung Go test is named by its test binary's own
+  # timeout, which each lane's bound leaves room for. A lane that grows past
+  # a third of its bound needs the bound raised with it.
+  #
+  # A lane split over several runners is one matrix job. Its cells together run
+  # what the unsplit lane would, each test once (ci_lane_parts_test.go).
+  #
+  # The frontend gate runs on separate runners, because its parts share
+  # nothing: the unit suite in five vitest shards, the type, lint and script
+  # checks beside them, and the production build plus the Playwright E2E smoke
+  # suite in web-browser. `web`, the required check, passes only when every
+  # lane does.
+  #
+  # Each lane the changes job can name runs unless it names it, and runs
+  # when the changes job fails (!cancelled() instead of the implicit
+  # success()).
+  web-unit:
+    name: web-unit / ${{ matrix.part }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'web-unit') }}
     strategy:
       fail-fast: false
       matrix:
-        n:
-        - 1
-        - 2
-        - 3
-        - 4
+        part: [checks, tests-1, tests-2, tests-3, tests-4, tests-5]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      # The gate itself is Go: make test-web builds and runs evener-dev.
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          kind: web-unit
+
+      - name: Frontend gate (${{ matrix.part }})
+        env:
+          PART: ${{ matrix.part }}
+          EVENER_WEB_VITEST_JSON: /tmp/gate-web-vitest-${{ matrix.part }}.json
+        run: |
+          case "$PART" in
+          tests-*) make test-web WEB_PART="${PART#tests-}/5" ;;
+          *) make test-web WEB_PART="$PART" ;;
+          esac
+
+      # The vitest JSON report carries each test file's duration, which
+      # timing-budget rolls up into one "web" row. Kept on every run, pass or
+      # fail, so slow files can be ranked across runs. A gate that stopped
+      # before vitest ran leaves no report, which is not a second failure; a
+      # green one must leave it, or its tests would go unbudgeted. The name
+      # carries no attempt, so a rerun of one part replaces its own report and
+      # timing-budget still finds the others'.
+      - name: Keep the vitest timing report
+        if: always() && matrix.part != 'checks'
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-timing-web-${{ matrix.part }}-${{ github.run_id }}
+          path: /tmp/gate-web-vitest-${{ matrix.part }}.json
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
+
+      # Every part builds the same Go code, the gate's own binary, so one part
+      # saves it for all of them.
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && matrix.part == 'checks' }}
+        with:
+          job-status: ${{ job.status }}
+
+  # Production frontend build + Playwright E2E smoke suite against real evener hub + fakellm.
+  web-browser:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'web-browser') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+
+      # The caches unpack while npm installs. A background step's results reach
+      # the steps after the wait for it.
+      - uses: ./.github/actions/go-cache-restore
+        background: true
+        with:
+          kind: web-browser
+
+      - name: Cache Playwright browsers
+        background: true
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-1.56.1
+
+      - name: Install frontend dependencies
+        run: npm --prefix cmd/evener-hub/frontend ci
+
+      - wait-all:
+
+      # Without --with-deps: the runner image has the libraries Chromium links,
+      # and Playwright names a missing one instead of starting. It also leaves
+      # out fonts for a few signs, such as the command key and the star, which
+      # then show as boxes. No journey looks at how a sign is drawn.
+      - name: Install Playwright Chromium
+        run: (cd cmd/evener-hub/frontend && ./node_modules/.bin/playwright install chromium)
+
+      # The typecheck takes two thirds of this build, and web-unit's checks part
+      # runs the same one for the same required check, `web`.
+      - name: Build and run Playwright E2E smoke suite
+        run: make test-web-browser WEB_TYPECHECK=elsewhere
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() }}
+        with:
+          job-status: ${{ job.status }}
+
+      - name: Upload Playwright failure report and traces
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-e2e-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            cmd/evener-hub/frontend/playwright-report/
+            cmd/evener-hub/frontend/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  web:
+    if: always()
+    needs: [changes, web-unit, web-browser, timing-budget]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require every frontend lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
+
+  # The native suites run as two vitest shards, with the Metro bundle and the
+  # type, lint and script checks beside them.
+  native:
+    name: native / ${{ matrix.part }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'native') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [checks, tests-1, tests-2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install native dependencies
+        run: npm ci --prefix mobile-native
+
+      - name: Native gate (${{ matrix.part }})
+        timeout-minutes: 30
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+          tests-*) make test-native-unit NATIVE_SHARD="${PART#tests-}/2" ;;
+          *) make test-native-checks check-mermaid-freshness ;;
+          esac
+
+  api-package:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'api-package') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install protocol development dependencies
+        run: npm ci --prefix appwire-client/typescript
+
+      - name: Qualify installed AppWire package
+        run: make test-api-package
+
+  # An agent change makes the build and each vet recompile most of the
+  # workspace, so each has its own runner.
+  static-build:
+    name: static-build / ${{ matrix.part }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'static-build') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [build, vet, vet-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          go-cache-kind: static-build
+
+      # As in lint-golangci: the saver fills what the vets restore. The hub
+      # embeds the frontend, and the vets see it unbuilt, so this comes before
+      # the build.
+      - name: Fill the cache the vets restore
+        if: ${{ github.event_name == 'push' && matrix.part == 'build' }}
+        run: make vet && GOOS=windows make vet
+
+      - name: Build runtime pair and all Go workspace packages
+        if: matrix.part == 'build'
+        run: make build && make build-go
+
+      - name: Vet (all go.work modules)
+        if: matrix.part == 'vet'
+        run: make vet
+
+      # Nothing ships for Windows (.goreleaser.yml builds linux and darwin
+      # only). This cross-vet is a build-tag discipline check: a source or test
+      # file that reaches for Mkfifo, Stat_t, or an fd-based sandbox seam has to
+      # say so in a constraint instead of compiling by accident (issue #897).
+      - name: Vet (GOOS=windows — Unix-only sources must carry a build tag)
+        if: matrix.part == 'vet-windows'
+        run: GOOS=windows make vet
+
+      # Building and vetting every GO_MODULES module downloads the modules
+      # nearly every kind needs, so this lane saves the shared module cache.
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && matrix.part == 'build' }}
+        with:
+          job-status: ${{ job.status }}
+          modules: "true"
+
+  # A change to a package most others import re-analyzes the workspace once per
+  # GOOS, however warm the caches, so each GOOS has its own runner.
+  lint-golangci:
+    name: lint-golangci / ${{ matrix.pass }}-${{ matrix.part }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-golangci') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        pass: [host, darwin]
+        part: [agent, hub, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          kind: lint-golangci
+
+      # The analysis cache lives where the Makefile's GOLANGCI_LINT_CACHE
+      # points. That path hashes the checkout path, which is the same on every
+      # hosted runner, so a restored cache lands where make lint looks. The
+      # key carries the linter version, its config, and the Go version; like
+      # the Go build cache it restores the newest entry by prefix, saves only
+      # on main, and saves after a failed lint too: a cold run that times out
+      # has still filled it, and skipping the save would leave every later
+      # run as cold.
+      - name: Resolve golangci-lint cache
+        id: golangci-cache
+        env:
+          CONFIG_HASH: ${{ hashFiles('.tool-versions', '.golangci.yml', '.golangci-appwire.yml') }}
+        run: |
+          echo "dir=$(scripts/lib/golangci-lint-cache.sh)" >> "$GITHUB_OUTPUT"
+          echo "prefix=golangci-lint-${ImageOS}-$(go env GOVERSION)-${CONFIG_HASH}-" >> "$GITHUB_OUTPUT"
+
+      - id: golangci-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
+          key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
+          restore-keys: ${{ steps.golangci-cache.outputs.prefix }}
+
+      # A restored entry holds the binary too: its key names .tool-versions and
+      # the Go version, which decide the build.
+      - name: Install golangci-lint
+        env:
+          RESTORED: ${{ steps.golangci-restore.outputs.cache-matched-key }}
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          [ -n "$RESTORED" ] || make tools-golangci
+
+      - name: Lint (golangci-lint across all go.work modules)
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
+          PASS: ${{ matrix.pass }}
+          PART: ${{ matrix.part }}
+        run: make lint-golangci LINT_GOLANGCI_PASS="$PASS" LINT_GOLANGCI_PART="$PART"
+
+      # The parts share one entry of each cache, which holds only what the job
+      # saving it used, so the saver runs the others' share too.
+      - name: Fill the caches the other parts restore
+        if: ${{ github.event_name == 'push' && matrix.pass == 'host' && matrix.part == 'rest' }}
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
+        run: make lint-golangci
+
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && matrix.pass == 'host' && matrix.part == 'rest' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
+          key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && matrix.pass == 'host' && matrix.part == 'rest' }}
+        with:
+          job-status: ${{ job.status }}
+
+  # The tagged compile floors take minutes of their own, compiling and linting
+  # every module under the evenerfuzz and eval tags, so they run on runners
+  # beside the golangci sweep rather than after it, one per tag and one for the
+  # evenerfuzz tag's Windows vet. Their compile
+  # output and golangci analysis differ from the untagged sweep's, so both
+  # caches are this lane's own kind. `static` requires this lane too.
+  lint-tagged:
+    name: lint-tagged / ${{ matrix.part }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-tagged') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [evenerfuzz, evenerfuzz-windows, eval]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          kind: lint-tagged
+
+      # Resolved as in lint-golangci, under a prefix of this lane's own.
+      - name: Resolve golangci-lint cache
+        id: golangci-cache
+        env:
+          CONFIG_HASH: ${{ hashFiles('.tool-versions', '.golangci.yml', '.golangci-appwire.yml') }}
+        run: |
+          echo "dir=$(scripts/lib/golangci-lint-cache.sh)" >> "$GITHUB_OUTPUT"
+          echo "prefix=golangci-lint-tagged-${ImageOS}-$(go env GOVERSION)-${CONFIG_HASH}-" >> "$GITHUB_OUTPUT"
+
+      - id: golangci-restore
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
+          key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
+          restore-keys: ${{ steps.golangci-cache.outputs.prefix }}
+
+      # A restored entry holds the binary too: its key names .tool-versions and
+      # the Go version, which decide the build.
+      - name: Install golangci-lint
+        env:
+          RESTORED: ${{ steps.golangci-restore.outputs.cache-matched-key }}
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          [ -n "$RESTORED" ] || make tools-golangci
+
+      - name: Lint tagged compile floor (${{ matrix.part }})
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+          evenerfuzz) make lint-evenerfuzz LINT_EVENERFUZZ_PASS=unix ;;
+          evenerfuzz-windows) make lint-evenerfuzz LINT_EVENERFUZZ_PASS=windows ;;
+          eval) make lint-eval ;;
+          esac
+
+      # As in lint-golangci: the saver fills what the other parts restore.
+      - name: Fill the caches the other parts restore
+        if: ${{ github.event_name == 'push' && matrix.part == 'evenerfuzz' }}
+        env:
+          LINT_GOCACHE: ${{ env.GO_BUILD_CACHE_DIR }}
+        run: make lint-evenerfuzz lint-eval
+
+      - uses: actions/cache/save@v6
+        if: ${{ !cancelled() && matrix.part == 'evenerfuzz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.golangci-restore.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ${{ steps.golangci-cache.outputs.dir }}
+            ~/go/bin/golangci-lint
+          key: ${{ steps.golangci-cache.outputs.prefix }}${{ github.sha }}
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && matrix.part == 'evenerfuzz' }}
+        with:
+          job-status: ${{ job.status }}
+
+  lint-repository:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+
+      # The caches unpack while pip installs. A background step's results reach
+      # the steps after the wait for it.
+      - uses: ./.github/actions/go-cache-restore
+        background: true
+        with:
+          kind: lint-repository
+
+      # lint-prompt-eval runs the harness's pytest suite. The runner's system
+      # Python has no pytest, and an uninstalled pytest fails the gate the same
+      # way a broken test does. The version comes from .tool-versions, beside
+      # golangci-lint and gitleaks, so a new pytest release cannot change this
+      # lane's result with no repo change.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
+      - name: Install pytest
+        run: |
+          set -euo pipefail
+          version="$(awk '$1=="pytest" {print $2}' .tool-versions)"
+          if [ -z "$version" ]; then
+            echo "ci: .tool-versions has no pytest pin" >&2
+            exit 1
+          fi
+          python3 -m pip install --disable-pip-version-check "pytest==$version"
+
+      - wait-all:
+
+      - name: Install gitleaks
+        run: |
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          make tools-gitleaks
+
+      - name: Lint repository structure, source audits, generated output, formatting, and secrets
+        env:
+          EVENER_GITLEAKS_REQUIRED: "1"
+        # lint-generated runs first and alone, because it rewrites generated
+        # files that the others read. The rest only read the tree.
+        run: |
+          make lint-generated
+          make --jobs=4 --output-sync=target lint-naming lint-gofmt lint-goimports lint-internal lint-prompt-eval lint-package-imports lint-js-toolchain-pins lint-repo-audit secret-scan
+
+      - name: Prove each module's go.mod is complete for an out-of-workspace consumer
+        run: make lint-go-module-consumer
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() }}
+        with:
+          job-status: ${{ job.status }}
+
+  # Both fuzz consistency checks are fast, static AST analyses over the same
+  # target manifest and registry inputs; running them in one lane pays a
+  # single checkout and toolchain setup instead of two. Each make target runs
+  # its own script directly and fails the lane on its own verdict, so both
+  # gates keep their teeth.
+  fuzz-checks:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'fuzz-checks') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          kind: fuzz-checks
+
+      - name: Fuzz gap check (every decode/parse package has a target — static, fast)
+        run: make fuzz-gap-check
+
+      - name: Fuzz registry check (manifest matches AST-discovered targets)
+        run: make fuzz-registry-check
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() }}
+        with:
+          job-status: ${{ job.status }}
+
+  # Every new or changed Go module is reviewable per change instead of on a
+  # calendar (issue #614). The module graph is compared with the PR base and
+  # each added, removed, or version-changed module is listed with its license.
+  # A clean graph passes. A changed graph needs an explicit acknowledgement:
+  # the `go-dependency-reviewed` label or an approving review. On push and
+  # merge_group events the command exits before comparing, so the required
+  # aggregate never sees a skip.
+  go-dependency-review:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'go-dependency-review') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Reads the PR's labels and reviews for the acknowledgement gate.
+      pull-requests: read
+      # go-cache-save deletes this kind's superseded entry before saving (#7025).
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The base revision is read in a detached worktree.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          go-cache-kind: go-dependency-review
+
+      - name: Resolve the dispatch base and acknowledgement
+        id: dispatch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.ref_name }}
+          BASE_INPUT: ${{ github.event.inputs.base }}
+          ACK_INPUT: ${{ github.event.inputs.acknowledged }}
+        run: |
+          set -euo pipefail
+          base="$BASE_INPUT"
+          acknowledged=""
+          if [ "$ACK_INPUT" = "true" ]; then
+            acknowledged=true
+          fi
+          if [ -z "$base" ] || [ -z "$acknowledged" ]; then
+            pr="$(gh pr view "$HEAD_REF" --repo "$GITHUB_REPOSITORY" \
+              --json baseRefOid,labels,reviews 2>/dev/null || true)"
+            if [ -z "$pr" ]; then
+              if [ -z "$base" ]; then
+                echo "No pull request is associated with $HEAD_REF; pass the base input." >&2
+                exit 1
+              fi
+              # Without a pull request there is no label or approval, so the
+              # comparison runs unacknowledged and fails on a changed graph.
+              acknowledged=false
+            fi
+            if [ -z "$base" ]; then
+              base="$(jq -r '.baseRefOid // empty' <<<"$pr")"
+            fi
+            if [ -z "$acknowledged" ]; then
+              acknowledged="$(jq -r 'if any(.labels[]; .name == "go-dependency-reviewed") or any(.reviews[]; .state == "APPROVED") then "true" else "false" end' <<<"$pr")"
+            fi
+          fi
+          if [ -z "$base" ]; then
+            echo "Could not resolve a base for $HEAD_REF; pass the base input." >&2
+            exit 1
+          fi
+          resolved="$(git rev-parse --verify "$base^{commit}" 2>/dev/null || git rev-parse --verify "origin/$base^{commit}" 2>/dev/null || true)"
+          if [ -z "$resolved" ]; then
+            echo "Base $base is not present in this checkout; fetch it or pass a reachable SHA." >&2
+            exit 1
+          fi
+          echo "base=$resolved" >> "$GITHUB_OUTPUT"
+          echo "acknowledged=$acknowledged" >> "$GITHUB_OUTPUT"
+
+      - name: Check for a reviewer acknowledgement
+        id: ack
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          labels="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name')"
+          approved="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json reviews --jq '[.reviews[] | select(.state == "APPROVED")] | length')"
+          acknowledged=false
+          if grep -qx 'go-dependency-reviewed' <<<"$labels" || [ "${approved:-0}" -gt 0 ]; then
+            acknowledged=true
+          fi
+          echo "acknowledged=$acknowledged" >> "$GITHUB_OUTPUT"
+
+      - name: Compare the Go module graph with the base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DISPATCH_BASE: ${{ steps.dispatch.outputs.base }}
+          ACKNOWLEDGED: ${{ steps.ack.outputs.acknowledged || steps.dispatch.outputs.acknowledged }}
+          ACK_INPUT: ${{ github.event.inputs.acknowledged }}
+        run: |
+          set -euo pipefail
+          # A pull request checks out refs/pull/N/merge, so the merge base with
+          # the base branch's head now is the tree the merge was built from. The
+          # event's base.sha is where the branch was cut, which counted the base
+          # branch's own dependency changes as this pull request's (#6396).
+          base="$DISPATCH_BASE"
+          if [ -n "$PR_BASE_REF" ]; then
+            base="$(git merge-base HEAD "origin/$PR_BASE_REF")"
+          fi
+          go run ./cmd/evener-go-deps \
+            --event "$EVENT_NAME" \
+            --base "$base" \
+            --acknowledged="${ACKNOWLEDGED:-${ACK_INPUT:-false}}" \
+            --download
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() }}
+        with:
+          job-status: ${{ job.status }}
+
+  static:
+    if: always()
+    needs: [changes, static-build, lint-golangci, lint-tagged, lint-repository, fuzz-checks, go-dependency-review, api-package, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require every static lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
+
+  # The root module's race run in parts, each on its own runner (RACE_ROOT_PART
+  # in make/testing.mk): cmd/evener-hub's mostly serial tests as eight
+  # parts of 64 equally weighted shards, cmd/evener, the repository's own test
+  # package, internal/transcriptindex, the other packages under internal/, and
+  # the rest. On one 4-core runner they competed for the same cores under
+  # -race's slowdown. `race-root`, the required check, passes only when every
+  # part does.
+  race-root-parts:
+    name: race-root / ${{ matrix.part }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'race-root-parts') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [hub-1, hub-2, hub-3, hub-4, hub-5, hub-6, hub-7, hub-8, cli, repo, index, internal, rest]
+        exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_root_parts || '[]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Record pull request candidate identity
+        if: github.event_name == 'pull_request'
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_MERGE_SHA: ${{ github.sha }}
+        run: |
+          echo "PR_HEAD_SHA=$PR_HEAD_SHA"
+          echo "PR_BASE_SHA=$PR_BASE_SHA"
+          echo "PR_MERGE_SHA=$PR_MERGE_SHA"
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      # The Go module cache unpacks while the build cache does. A background
+      # step's results reach the steps after the wait for it.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ startsWith(matrix.part, 'hub-') }}
+        with:
+          kind: race-root-hub
+          modules: "false"
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ !startsWith(matrix.part, 'hub-') }}
+        with:
+          kind: race-root-rest
+          modules: "false"
+
+      - wait-all:
+
+      # A dedicated runner's cores are all this job's, but the gate's
+      # load-aware budgets read the one-minute load average, which on a fresh
+      # runner still carries checkout and cache restore; they would start a
+      # fraction of the shards (and too few root packages) at once. Size them
+      # to the runner instead.
+      - name: Test (race detector — root module, ${{ matrix.part }})
+        env:
+          PART: ${{ matrix.part }}
+          ROOT_P: 4
+          HUB_SHARD_COUNT: 64
+          HUB_SHARD_CONCURRENCY: 4
+          HUB_SHARD_PARALLEL: 2
+          CLI_SHARD_CONCURRENCY: 4
+          CLI_SHARD_PARALLEL: 2
+        run: |
+          case "$PART" in
+          hub-*) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART/8" ;;
+          *) make test-race RACE_SCOPE=root RACE_ROOT_PART="$PART" ;;
+          esac
+
+      # Race skips the survey and timing capture, so raw hub output stays here.
+      - name: Keep failed hub race logs
+        if: (failure() || cancelled()) && startsWith(matrix.part, 'hub-')
+        uses: actions/upload-artifact@v7
+        with:
+          name: failed-go-race-root-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            /dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
+            /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/shard[0-9]*.log
+
+      # Parts that share a cache kind have one saver, and go-cache-save keeps
+      # only what its own job used. Where the other parts build test binaries
+      # the saver does not, the saver builds them too, on main alone, so every
+      # part's builds stay warm without a kind of its own. -exec true runs none
+      # of their tests, so what those tests build without cgo, for a sandbox
+      # that shows no shared library, is built here too, and the fixture that
+      # testredundancy's tests build with -trimpath.
+      - name: Build what the other race-root-rest parts build
+        if: ${{ github.event_name == 'push' && matrix.part == 'repo' }}
+        run: |
+          go test -race -exec true $(go list ./... | grep -vx primeradiant.com/evener/cmd/evener-hub)
+          CGO_ENABLED=0 go build -o /dev/null internal/codeworker/testdata/containmentprobe/main.go
+          (cd internal/devtool/testredundancy/testdata/fixture && GOWORK=off go test -trimpath -cover -exec true .)
+
+      # The hub parts all build the same test binary, and two hub tests build
+      # those of cmd/evener and server.
+      - name: Build what the other race-root-hub parts build
+        if: ${{ github.event_name == 'push' && matrix.part == 'hub-1' }}
+        run: go test -exec true ./cmd/evener && go test -race -exec true ./server
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && contains(fromJSON('["hub-1", "repo"]'), matrix.part) }}
+        with:
+          job-status: ${{ job.status }}
+
+  race-root:
+    if: always()
+    needs: [changes, race-root-parts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require every root race lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
+
+  # The agent module's race run is split across seven runners (RACE_AGENT_PART
+  # in make/testing.mk): agent-1 to agent-6 each run a sixth of the agent
+  # package's 24 equally weighted shards, and agent-subpackages the module's
+  # other packages. All seven restore one `race-agent` cache kind, which
+  # agent-1 saves for them, so they do not save duplicate builds per main push.
+  # nonagent runs every other non-root module. `race-modules`, the required
+  # check, passes only when every lane does.
+  race-module-shards:
+    name: race-modules / ${{ matrix.scope }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'race-module-shards') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [agent-1, agent-2, agent-3, agent-4, agent-5, agent-6, agent-subpackages, nonagent]
+        exclude: ${{ fromJSON(needs.changes.outputs.exclude_race_module_shards || '[]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      # As in race-root, the two Go caches unpack side by side.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ matrix.scope != 'nonagent' }}
+        with:
+          kind: race-agent
+          modules: "false"
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ matrix.scope == 'nonagent' }}
+        with:
+          kind: race-nonagent
+          modules: "false"
+
+      - wait-all:
+
+      # Sized to the runner, as race-root's hub lane is: the load-aware
+      # budgets would read a fresh runner's checkout load and start too few.
+      - name: Test (race detector — ${{ matrix.scope }})
+        env:
+          SCOPE: ${{ matrix.scope }}
+          AGENT_SHARD_COUNT: 24
+          AGENT_SHARD_CONCURRENCY: 4
+          AGENT_SHARD_PARALLEL: 3
+        run: |
+          case "$SCOPE" in
+          agent-[0-9]) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}/6" ;;
+          agent-*) make test-race RACE_SCOPE=agent RACE_AGENT_PART="${SCOPE#agent-}" ;;
+          *) make test-race RACE_SCOPE="$SCOPE" ;;
+          esac
+
+      # Race skips timing capture, so a failed shard's log stays in the
+      # scratch directory the runner keeps; the module log replays it.
+      - name: Keep failed agent race logs
+        if: (failure() || cancelled()) && startsWith(matrix.scope, 'agent-')
+        uses: actions/upload-artifact@v7
+        with:
+          name: failed-go-race-modules-${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            /dev/shm/evener-module-tests.*/agent.log
+            /tmp/evener-module-tests.*/agent.log
+            /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
+            /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/shard[0-9]*.log
+
+      # As in race-root: the saver also builds the subpackages' test binaries,
+      # and the agent without the race detector, which one of its tests loads.
+      - name: Build what the other race-agent parts build
+        if: ${{ github.event_name == 'push' && matrix.scope == 'agent-1' }}
+        working-directory: agent
+        run: go test -race -exec true ./... && go build .
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && contains(fromJSON('["agent-1", "nonagent"]'), matrix.scope) }}
+        with:
+          job-status: ${{ job.status }}
+
+  race-modules:
+    if: always()
+    needs: [changes, race-module-shards]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require every non-root race lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
+
+  # `make test` in parts, each on its own runner: the root module's full suite
+  # as TEST_ROOT_PART splits it (make/testing.mk), with the hub's shards in two
+  # parts, and every other module in nonroot. `tests` below keeps the required
+  # check name.
+  tests-parts:
+    name: tests / ${{ matrix.scope }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'tests-parts') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [root-hub-1, root-hub-2, root-cli, root-repo, root-index, root-internal, root-rest, agent-1, agent-2, nonroot-rest]
+        exclude: ${{ fromJSON(needs.changes.outputs.exclude_tests_parts || '[]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+
+      # As in race-root, the two Go caches unpack side by side.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
+
+      - name: Prepare enforcing sandbox for root tests
+        if: startsWith(matrix.scope, 'root-')
+        background: true
+        uses: ./.github/actions/enforcing-sandbox
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ startsWith(matrix.scope, 'root-') }}
+        with:
+          kind: tests-root
+          modules: "false"
+
+      - uses: ./.github/actions/go-cache-restore
+        if: ${{ !startsWith(matrix.scope, 'root-') }}
+        with:
+          kind: tests-nonroot
+          modules: "false"
+
+      - wait-all:
+
+      # These regressions need a real bwrap and unprivileged user namespaces,
+      # which only the root parts provision; nonroot-rest runs the agent
+      # module's packages but has no bwrap, so they skip there. The root parts
+      # cover the root module alone, so the agent package is named directly, in
+      # a part that runs for every change.
+      - name: Sandbox regressions that need a real bwrap
+        if: matrix.scope == 'root-repo'
+        working-directory: agent
+        env:
+          EVENER_TEST_BWRAP_PROBE_REQUIRED: "1"
+        run: |
+          status=0
+          tests=(TestBwrapProbeLeavesNoAdoptedChild TestBwrapWorkspaceGitDirStays)
+          selector="^($(IFS='|'; echo "${tests[*]}"))$"
+          go test ./sandbox -run "$selector" -count=1 -json \
+            > /tmp/real-bwrap.json || status=$?
+          cat /tmp/real-bwrap.json
+          test "$status" -eq 0
+          # -run exits 0 when its selector matches nothing, and a test that
+          # cannot use bwrap may skip, so a renamed, removed or skipped test
+          # would leave this step green without a measurement. Demand a pass
+          # event from each.
+          # stderr stays out of the file: a cold module cache writes download
+          # notices to it, and they are not JSON.
+          for test in "${tests[@]}"; do
+            jq -e --arg test "$test" 'select(.Action == "pass" and .Test == $test)' \
+              /tmp/real-bwrap.json > /dev/null
+          done
+
+      - name: Retirement timing environment
+        if: ${{ startsWith(matrix.scope, 'root-') }}
+        run: |
+          uname -r
+          nproc
+          lscpu
+          findmnt -T /dev/shm -o TARGET,FSTYPE,OPTIONS
+          findmnt -T /tmp -o TARGET,FSTYPE,OPTIONS
+          df -Pk /dev/shm /tmp
+
+      # The runner is this job's alone, but its checkout and cache restore are
+      # still in the load average when the gate sizes its budgets; at 1.85
+      # every Go budget came out as 2 of the 4 cores. Size them to the runner.
+      - name: Deterministic tests (full root suite; frontend covered by web job)
+        env:
+          SCOPE: ${{ matrix.scope }}
+          LOAD_AWARE_LOAD1: "0"
+          HUB_SHARD_COUNT: 16
+          AGENT_SHARD_COUNT: 16
+          EVENER_GATE_TIMING_TSV: /tmp/gate-timing-${{ matrix.scope }}.tsv
+        run: |
+          export ROOT_FULL=1 WEB=0
+          case "$SCOPE" in
+          root-hub-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}/2" ;;
+          root-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}" ;;
+          agent-*) make test TEST_SCOPE=agent TEST_AGENT_PART="${SCOPE#agent-}/2" ;;
+          nonroot-rest) make test TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages ;;
+          esac
+
+      # The timing ratchet's rows come from the test run above (issue #144), so
+      # timing-budget enforces the budget without a second full pass. A missing
+      # file fails the part rather than leaving its packages unbudgeted. The
+      # name carries no attempt, for the reason given in web-unit.
+      - name: Keep the timing rows
+        uses: actions/upload-artifact@v7
+        with:
+          name: gate-timing-${{ matrix.scope }}-${{ github.run_id }}
+          path: /tmp/gate-timing-${{ matrix.scope }}.tsv
+          retention-days: 7
+          overwrite: true
+          if-no-files-found: error
+
+      # As in race-root: the saver, whose own tests build the shipped binaries,
+      # also builds every other root part's test binaries.
+      - name: Build what the other tests-root parts build
+        if: ${{ github.event_name == 'push' && matrix.scope == 'root-repo' }}
+        run: |
+          go test -exec true ./...
+          CGO_ENABLED=0 go build -o /dev/null ./cmd/evener
+          (cd internal/devtool/testredundancy/testdata/fixture && GOWORK=off go test -trimpath -cover -exec true .)
+
+      - name: Build what the other tests-nonroot parts build
+        if: ${{ github.event_name == 'push' && matrix.scope == 'nonroot-rest' }}
+        run: |
+          (cd agent && go test -exec true ./... && go build .)
+          CGO_ENABLED=0 go build -o /dev/null ./cmd/evener
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && contains(fromJSON('["root-repo", "nonroot-rest"]'), matrix.scope) }}
+        with:
+          job-status: ${{ job.status }}
+
+      # Survey failure replay is abbreviated. Keep the full surveys and raw
+      # timing-capture shard text, never the surrounding homes or test binaries.
+      # A job stopped at its time limit can end cancelled rather than failed,
+      # and a hang's logs are the ones most worth keeping, so a cancelled job
+      # keeps them too. The same holds for every failed-log step in this workflow.
+      - name: Keep failed hub and agent test logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: failed-go-tests-${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            /dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
+            /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
+            /dev/shm/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
+            /dev/shm/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
+            /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
+            /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
+            /tmp/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
+            /tmp/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
+
+  # The hub's runner-bound integration tests: daemon retirement, host deploy,
+  # live-stack E2E, and the remote-hub source-budget cases. The default gate
+  # skips this exact set so the timing ratchet measures the stable suite; this
+  # lane runs it without a timing budget because its wall time tracks the runner.
   hub-integration:
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'hub-integration') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
-    - uses: actions/checkout@v7
-      with:
-        ref: 96a9a3f64ba0868617f323ceca1ebe2cfaab6692
-    - uses: ./.github/actions/setup-toolchain
-      with:
-        go-cache-kind: tests-root
-    - name: Prepare enforcing sandbox
-      uses: ./.github/actions/enforcing-sandbox
-    - name: What the sandbox is
-      run: 'set -euo pipefail
+      - uses: actions/checkout@v7
 
-        git log -1 --format=''TREE %H''
+      - uses: ./.github/actions/setup-toolchain
 
-        echo "SANDBOX $(command -v bwrap) $(bwrap --version)"
+      # As in race-root, the two Go caches unpack side by side.
+      - name: Restore the Go modules
+        background: true
+        uses: ./.github/actions/go-modules-restore
 
-        code=0; bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true || code=$?; echo "EXIT sandbox code $code"; exit "$code"
+      - name: Prepare enforcing sandbox
+        background: true
+        uses: ./.github/actions/enforcing-sandbox
 
-        '
-    - name: Hub integration tests
-      run: 'set -euo pipefail
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          kind: tests-root
+          modules: "false"
 
-        code=0; s=$EPOCHREALTIME
+      - wait-all:
 
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
+      - name: Hub integration tests
+        run: make test-hub-integration
 
-        echo "EXIT hub-integration step 3 [Hub integration tests] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
+  # The timing ratchet, over the rows every web-unit and tests part measured.
+  # A package or suite whose tests ran on several runners has a row from each,
+  # and the check adds them up, so a split lane is held to the same budget as
+  # the whole. A part that ran must have left its rows. Each part's rows stay in
+  # a file of their own, because the check judges how slow a runner was from the
+  # rows of one file.
+  #
+  # In a merge group the check is warn-only: a breach is reported and a broken
+  # measurement still fails. Every member's own pull-request run already
+  # enforced the budget, and a breach here removes the whole group from the
+  # queue, bystanders included, for what is most often the runner's load.
+  timing-budget:
+    needs: [web-unit, tests-parts]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
-        exit "$code"
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
 
-        '
-      env:
-        STEP: make test-hub-integration
+      - uses: ./.github/actions/go-cache-restore
+        with:
+          kind: web-unit
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gate-timing-*-${{ github.run_id }}
+          path: /tmp/gate-timing
+          merge-multiple: true
+
+      - name: Timing budget (the rows of every part, added up)
+        env:
+          BUDGET_POLICY: ${{ github.event_name == 'merge_group' && '--local' || '--strict' }}
+          ROWS_DIR: /tmp/gate-timing
+          WEB_RESULT: ${{ needs.web-unit.result }}
+        run: |
+          . scripts/lib/timing-tsv-lib.sh
+          if [ "$WEB_RESULT" != skipped ]; then
+            for report in "$ROWS_DIR"/*.json; do
+              vitest_json_to_tsv "$report" > "$report.tsv"
+            done
+          fi
+          measured=()
+          for rows in "$ROWS_DIR"/*.tsv; do
+            measured+=(--measured "$rows")
+          done
+          status=0
+          scripts/gate/test-timing-budget.sh --check "$BUDGET_POLICY" "${measured[@]}" || status=1
+          [ "$status" -eq 0 ] || echo "::notice::Re-running failed jobs judges these rows again. To measure a package again, re-run the job of the part that tests it."
+          exit "$status"
+
+  tests:
+    if: always()
+    needs: [changes, tests-parts, hub-integration, timing-budget]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Require every test lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
+
+  # The agent module compiles and replays about as long as every other module
+  # together, so each half has its own runner.
+  fuzz-parts:
+    name: fuzz / ${{ matrix.part }}
+    needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'fuzz-parts') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [agent, others]
+        exclude: ${{ fromJSON(needs.changes.outputs.exclude_fuzz_parts || '[]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # go-cache-save deletes this kind's superseded entry before saving (#7025).
     permissions:
       contents: read
-    name: hub-integration / ${{ matrix.n }}
-    strategy:
-      fail-fast: false
-      matrix:
-        n:
-        - 1
-        - 2
-        - 3
-  tests-parts:
-    name: tests-parts / ${{ matrix.n }} ${{ matrix.scope }}
-    strategy:
-      fail-fast: false
-      matrix:
-        n:
-        - 1
-        - 2
-        scope:
-        - root-repo
-        - root-cli
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          go-cache-kind: fuzz
+
+      - name: Fuzz seed-corpus replay (committed crashers — no search, deterministic)
+        env:
+          PART: ${{ matrix.part }}
+        run: make fuzz FUZZ_PART="$PART"
+
+      # As in lint-golangci: the saver fills what the other part restores.
+      - name: Fill the cache the others part restores
+        if: ${{ github.event_name == 'push' && matrix.part == 'agent' }}
+        run: make fuzz FUZZ_PART=others
+
+      - uses: ./.github/actions/go-cache-save
+        if: ${{ !cancelled() && matrix.part == 'agent' }}
+        with:
+          job-status: ${{ job.status }}
+
+  fuzz:
+    if: always()
+    needs: [changes, fuzz-parts]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
+    steps:
+      - name: Require every fuzz lane
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
+
+  # The repository's Actions cache holds 10GB and evicts the least recently
+  # accessed entries beyond it. Every main push saves a new entry for each Go
+  # cache kind, the golangci-lint analysis caches, the shared module cache and
+  # the iOS qualification workflow's DerivedData build tree, all keyed by
+  # commit, and runs restore only the newest entry per key prefix. This job
+  # is the backstop for that one generation: each saving job already deletes
+  # its kind's predecessor before it saves (#7025), and this job collects what
+  # those deletes skipped, such as an exact-hit re-run or a failed save. Once
+  # every lane of this workflow has finished it deletes each such entry on main
+  # that a newer entry of the same kind supersedes. A key's Go version and
+  # linter-config components belong to the generation, so a toolchain or config
+  # bump supersedes the whole older kind instead of leaving it to expire; the
+  # iOS key's lock hashes name a different build, so they stay part of its
+  # kind. A separate workflow's save may land after this job; the next main
+  # push trims that generation. It never deletes the newest entry of a kind, so
+  # a lane that saved nothing this run keeps its last entry; an entry another
+  # main run deleted first is already gone, which is not a failure.
+  cache-prune:
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: [web, tests, static, race-root, race-modules, fuzz]
+    runs-on: ubuntu-24.04
     permissions:
+      # Lists and deletes cache entries; the saving jobs above hold the same
+      # grant for their own predecessor delete (#7025).
+      actions: write
+    steps:
+      - name: Delete superseded cache entries on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The agent race shards' two kinds became the one shared race-agent
+          # kind; an entry saved under either old name is that kind's older
+          # generation, not a renamed kind left to expire.
+          entries="$(gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main \
+            --sort created_at --order desc --limit 1000 --json id,key \
+            --jq '.[] | select(.key | test("^(go|gomod|golangci-lint|ios-deriveddata)-.*-[0-9a-f]{40}$")) | "\(.id) \(.key | sub("-race-agent-[12]-"; "-race-agent-") | sub("-go[0-9][^-]*-([0-9a-f]+-)?[0-9a-f]{40}$"; "") | sub("-[0-9a-f]{40}$"; ""))"')"
+          # Newest first, so the first entry of each kind is the one kept.
+          superseded="$(printf '%s\n' "$entries" | awk 'NF == 2 && seen[$2]++ { print $1 }')"
+          deleted=0
+          for id in $superseded; do
+            if gh cache delete "$id" --repo "$GITHUB_REPOSITORY"; then
+              deleted=$((deleted + 1))
+            else
+              echo "Cache entry $id was not deleted; another main run may have deleted it first."
+            fi
+          done
+          echo "Deleted $deleted superseded cache entries."
+          gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" \
+            --jq '"Cache usage: \(.active_caches_count) entries, \(.active_caches_size_in_bytes / 1e9 * 100 | round / 100) GB"'
+
+  # A merge-group run reports its results on the group's read-only queue
+  # branch, never on the member PRs. When the group fails a required check —
+  # lately on one of main's load-flaky tests — the queue removes every PR in
+  # the group, and a green bystander is dropped with no failed check to read:
+  # the only trace is a `removed_from_merge_queue` timeline event (issue
+  # #5470).
+  # This job posts the missing record. It runs only in a merge-group run that
+  # failed a required check, and comments on every member PR with the lanes
+  # that failed and a link to the group run, so a bystander is distinguishable
+  # from the PR that broke the group without archaeology. Only members of the
+  # failed group hear from it: groups stacked on a failing group keep their
+  # queue place and are rebuilt and re-run automatically.
+  merge-group-report:
+    if: always() && github.event_name == 'merge_group' && failure()
+    needs: [web, tests, static, race-root, race-modules, fuzz]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      # Reads the group's commits and this run's failed jobs, and writes one
+      # comment on each member PR. No other job in this workflow gets these.
       contents: read
+      actions: read
+      pull-requests: write
     steps:
-    - uses: actions/checkout@v7
-      with:
-        persist-credentials: false
-        ref: 96a9a3f64ba0868617f323ceca1ebe2cfaab6692
-    - uses: ./.github/actions/setup-toolchain
-      if: ${{ startsWith(matrix.scope, 'root-') }}
-      with:
-        go-cache-kind: tests-root
-    - uses: ./.github/actions/setup-toolchain
-      if: ${{ !startsWith(matrix.scope, 'root-') }}
-      with:
-        go-cache-kind: tests-nonroot
-    - name: Prepare enforcing sandbox for root tests
-      if: startsWith(matrix.scope, 'root-')
-      uses: ./.github/actions/enforcing-sandbox
-    - name: What the sandbox is
-      run: 'set -euo pipefail
-
-        git log -1 --format=''TREE %H''
-
-        echo "SANDBOX $(command -v bwrap) $(bwrap --version)"
-
-        code=0; bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev true || code=$?; echo "EXIT sandbox code $code"; exit "$code"
-
-        '
-    - name: Sandbox regressions that need a real bwrap
-      if: matrix.scope == 'root-repo'
-      working-directory: agent
-      env:
-        EVENER_TEST_BWRAP_PROBE_REQUIRED: '1'
-        STEP: "status=0\ntests=(TestBwrapProbeLeavesNoAdoptedChild TestBwrapWorkspaceGitDirStays)\nselector=\"^($(IFS='|'; echo \"${tests[*]}\"))$\"\ngo test ./sandbox -run \"$selector\" -count=1 -json \\\n  > /tmp/real-bwrap.json || status=$?\ncat /tmp/real-bwrap.json\ntest \"$status\" -eq 0\n# -run exits 0 when its selector matches nothing, and a test that\n# cannot use bwrap may skip, so a renamed, removed or skipped test\n# would leave this step green without a measurement. Demand a pass\n# event from each.\n# stderr stays out of the file: a cold module cache writes download\n# notices to it, and they are not JSON.\nfor test in \"${tests[@]}\"; do\n  jq -e --arg test \"$test\" 'select(.Action == \"pass\" and .Test == $test)' \\\n    /tmp/real-bwrap.json > /dev/null\ndone\n"
-      run: 'set -euo pipefail
-
-        code=0; s=$EPOCHREALTIME
-
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
-
-        echo "EXIT tests-parts step 4 [Sandbox regressions that need a real bwrap] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-    - name: Retirement timing environment
-      if: ${{ startsWith(matrix.scope, 'root-') }}
-      run: 'set -euo pipefail
-
-        code=0; s=$EPOCHREALTIME
-
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
-
-        echo "EXIT tests-parts step 5 [Retirement timing environment] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-      env:
-        STEP: 'uname -r
-
-          nproc
-
-          lscpu
-
-          findmnt -T /dev/shm -o TARGET,FSTYPE,OPTIONS
-
-          findmnt -T /tmp -o TARGET,FSTYPE,OPTIONS
-
-          df -Pk /dev/shm /tmp
-
-          '
-    - name: Deterministic tests (full root suite; frontend covered by web job)
-      env:
-        SCOPE: ${{ matrix.scope }}
-        LOAD_AWARE_LOAD1: '0'
-        HUB_SHARD_COUNT: 16
-        AGENT_SHARD_COUNT: 16
-        EVENER_GATE_TIMING_TSV: /tmp/gate-timing-${{ matrix.scope }}.tsv
-        STEP: 'export ROOT_FULL=1 WEB=0
-
-          case "$SCOPE" in
-
-          root-hub-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}/2" ;;
-
-          root-*) make test TEST_SCOPE=root TEST_ROOT_PART="${SCOPE#root-}" ;;
-
-          agent-*) make test TEST_SCOPE=agent TEST_AGENT_PART="${SCOPE#agent-}/2" ;;
-
-          nonroot-rest) make test TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages ;;
-
-          esac
-
-          '
-      run: 'set -euo pipefail
-
-        code=0; s=$EPOCHREALTIME
-
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
-
-        echo "EXIT tests-parts step 6 [Deterministic tests (full root suite; frontend covered by web job)] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-    - name: Keep the timing rows
-      uses: actions/upload-artifact@v7
-      with:
-        name: p20-${{ matrix.n }}-gate-timing-${{ matrix.scope }}-${{ github.run_id }}
-        path: /tmp/gate-timing-${{ matrix.scope }}.tsv
-        retention-days: 7
-        overwrite: true
-        if-no-files-found: error
-    - name: Build what the other tests-root parts build
-      if: ${{ github.event_name == 'push' && matrix.scope == 'root-repo' }}
-      run: 'set -euo pipefail
-
-        code=0; s=$EPOCHREALTIME
-
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
-
-        echo "EXIT tests-parts step 8 [Build what the other tests-root parts build] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-      env:
-        STEP: 'go test -exec true ./...
-
-          CGO_ENABLED=0 go build -o /dev/null ./cmd/evener
-
-          (cd internal/devtool/testredundancy/testdata/fixture && GOWORK=off go test -trimpath -cover -exec true .)
-
-          '
-    - name: Build what the other tests-nonroot parts build
-      if: ${{ github.event_name == 'push' && matrix.scope == 'nonroot-rest' }}
-      run: 'set -euo pipefail
-
-        code=0; s=$EPOCHREALTIME
-
-        bash --noprofile --norc -eo pipefail -c "$STEP" || code=$?
-
-        echo "EXIT tests-parts step 9 [Build what the other tests-nonroot parts build] code $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"
-
-        exit "$code"
-
-        '
-      env:
-        STEP: '(cd agent && go test -exec true ./... && go build .)
-
-          CGO_ENABLED=0 go build -o /dev/null ./cmd/evener
-
-          '
-    - name: Keep failed hub and agent test logs
-      if: failure() || cancelled()
-      uses: actions/upload-artifact@v7
-      with:
-        name: p20-${{ matrix.n }}-failed-go-tests-${{ matrix.scope }}-${{ github.run_id }}-${{ github.run_attempt }}
-        retention-days: 3
-        if-no-files-found: warn
-        path: '/dev/shm/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
-
-          /dev/shm/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
-
-          /dev/shm/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
-
-          /dev/shm/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
-
-          /tmp/evener-module-tests.*/tmp/_/hub-test-shards.*/survey.log
-
-          /tmp/evener-module-tests.*/tmp/agent/agent-test-shards.*/survey.log
-
-          /tmp/evener-module-tests.*/json/shards/hub/hub-shard[0-9]*.v
-
-          /tmp/evener-module-tests.*/json/shards/agent/agent-shard[0-9]*.v
-
-          '
-  bwrap-image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        n:
-        - 1
-        - 2
-        - 3
-    steps:
-    - run: 'set -euo pipefail
-
-        t() { local label=$1 code=0 s=$EPOCHREALTIME; shift; "$@" > /tmp/out 2>&1 || code=$?; echo "BWRAP $label exit $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"; [ "$code" -eq 0 ] || tail -5 /tmp/out; return "$code"; }
-
-        apt-cache policy bubblewrap | sed ''s/^/BWRAP before: /''
-
-        ls -l --time-style=full-iso /var/lib/apt/lists | awk ''/InRelease/{print "BWRAP list " $6, $9}''
-
-        t install-from-image sudo apt-get install --yes --no-install-recommends bubblewrap || echo "BWRAP the image''s lists are stale"
-
-        t remove sudo apt-get remove --yes bubblewrap
-
-        t update sudo apt-get update
-
-        apt-cache policy bubblewrap | sed ''s/^/BWRAP after: /''
-
-        t install-after-update sudo apt-get install --yes --no-install-recommends bubblewrap
-
-        mkdir -p /tmp/bwrap; cd /tmp/bwrap; t download apt-get download bubblewrap; ls -l /tmp/bwrap
-
-        '
-    - if: matrix.n == 1
-      uses: actions/upload-artifact@v7
-      with:
-        name: p20-bwrap
-        path: /tmp/bwrap/*.deb
-        retention-days: 1
-  bwrap-stored:
-    runs-on: ubuntu-24.04
-    needs:
-    - bwrap-image
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        n:
-        - 1
-        - 2
-        - 3
-    steps:
-    - name: Fetch the stored package
-      uses: actions/download-artifact@v8
-      with:
-        name: p20-bwrap
-        path: /tmp/bwrap
-    - run: 'set -euo pipefail
-
-        t() { local label=$1 code=0 s=$EPOCHREALTIME; shift; "$@" > /tmp/out 2>&1 || code=$?; echo "BWRAP $label exit $code seconds $(echo "$EPOCHREALTIME - $s" | bc)"; [ "$code" -eq 0 ] || tail -5 /tmp/out; return "$code"; }
-
-        t dpkg sudo dpkg -i /tmp/bwrap/*.deb
-
-        '
+      - name: Post the group failure on every dropped PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+          MG_HEAD: ${{ github.event.merge_group.head_sha }}
+          MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          MG_HEAD_MESSAGE: ${{ github.event.merge_group.head_commit.message }}
+        run: |
+          set -eu
+
+          # The queue squashes every queued PR into one commit on top of the
+          # group's base, so compare(base...head) walks exactly the members,
+          # and every commit title ends "(#N)". The queue branch's own
+          # "pr-<N>" anchor names a member whatever the compare returns. gh
+          # api prints error bodies on stdout, so every source is filtered
+          # down to bare numbers before it is trusted. A failed compare is
+          # recorded rather than swallowed: the anchor and head-commit
+          # fallbacks can name only one member of a multi-PR group, so a
+          # partial report must not read as complete.
+          compare_status=0
+          members="$(gh api "repos/$GITHUB_REPOSITORY/compare/$MG_BASE...$MG_HEAD" \
+            --jq '[.commits[].commit.message | split("\n")[0] | scan("\\(#([0-9]+)\\)$") | .[0]] | unique | .[]')" || compare_status=$?
+          anchor="$(printf '%s' "$MG_HEAD_REF" \
+            | sed -nE 's#^refs/heads/gh-readonly-queue/.*/pr-([0-9]+)-.*$#\1#p')"
+          prs="$(printf '%s\n%s\n' "$members" "$anchor" | sed -nE '/^[0-9]+$/p' | sort -un)"
+          if [ -z "$prs" ]; then
+            # The queue branch is short-lived, and GitHub can collect its
+            # commits once the group is gone; the payload's head commit
+            # message still names one member.
+            prs="$(printf '%s\n' "$MG_HEAD_MESSAGE" | head -1 \
+              | sed -nE 's/^.*\(#([0-9]+)\)$/\1/p')"
+          fi
+          if [ -z "$prs" ]; then
+            echo "No member PR found for the failed group; nothing to comment on." >&2
+            exit 1
+          fi
+
+          # What failed, for readers deciding what broke the group. The
+          # aggregates this job needs only restate their lanes, so they are
+          # left out.
+          failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")
+                   | select(.name as $n | ["web","tests","static","race-root","race-modules","fuzz"] | index($n) | not)
+                   | .name as $job | .steps[]?
+                   | select(.conclusion == "failure" or .conclusion == "cancelled")
+                   | ($job + " — " + .name)] | unique' || true)"
+          if ! printf '%s' "$failed" | jq -e 'type == "array" and length > 0' >/dev/null 2>&1; then
+            failed='["a required check"]'
+          fi
+
+          members_md="$(printf '#%s, ' $prs | sed 's/, $//')"
+          failed_md="$(printf '%s\n' "$failed" | jq -r '.[] | "- `" + . + "`"')"
+          body="$(mktemp)"
+          {
+            echo '**Dropped from the merge queue: the merge group that held this PR failed its shared checks** (#5470).'
+            echo
+            echo "Every PR in the group ($members_md) was removed from the queue. Merge-group checks run against the group's combined snapshot and report only on the group queue branch, never on member PRs, so the drop leaves no failed check to read here — and the failures below name tests, not PRs. Being green on its own does not clear this PR: green PRs can also fail in combination. Read the failures below and confirm they are transient or unrelated to this PR before re-enqueueing it."
+            echo
+            echo 'Failed in the group run:'
+            printf '%s\n' "$failed_md"
+            echo
+            echo "Group run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Snapshot: ${MG_BASE:0:10} → ${MG_HEAD:0:10}"
+          } > "$body"
+
+          posted=0
+          failed_posts=0
+          for pr in $prs; do
+            if gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file "$body"; then
+              posted=$((posted + 1))
+            else
+              failed_posts=$((failed_posts + 1))
+              echo "Could not comment on #$pr." >&2
+            fi
+          done
+          # A partially delivered report must not read as success: the job's
+          # own failure is the retryable record that a comment is missing.
+          # An incomplete membership discovery fails the job too, for the
+          # dropped members it could not name.
+          if [ "$failed_posts" -gt 0 ] || [ "$compare_status" -ne 0 ]; then
+            echo "Report delivery incomplete: $failed_posts comment(s) failed, compare_status=$compare_status." >&2
+            exit 1
+          fi
+          test "$posted" -gt 0

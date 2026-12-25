@@ -91,9 +91,11 @@ web-preflight:
 ## trigger: Frontend CI; prerequisite of the runtime and release builds.
 ## requires: Node/npm; may run npm ci when the install is absent or stale.
 ##   No provider credentials. Node's automatic compile cache is disabled.
+##   WEB_TYPECHECK=elsewhere leaves the typecheck out, for a CI lane whose
+##   required check runs it in another job.
 ## fails-when: An npm, typecheck, or Vite failure is nonzero.
 build-web: web-preflight
-	cd cmd/evener-hub/frontend && NODE_DISABLE_COMPILE_CACHE=1 npm run build
+	cd cmd/evener-hub/frontend && NODE_DISABLE_COMPILE_CACHE=1 npm run $(if $(filter elsewhere,$(WEB_TYPECHECK)),build:bundle,build)
 
 ## Build the llmcall standalone CLI binary.
 build-llmcall:

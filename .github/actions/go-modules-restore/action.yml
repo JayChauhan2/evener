@@ -1,0 +1,44 @@
+name: Restore the Go module cache
+description: >-
+  Restore the newest shared Go module cache, and record the key and paths
+  .github/actions/go-cache-save needs. go-cache-restore runs it, unless the job
+  runs it itself as a background step so that both caches unpack side by side.
+  Run it after Go is installed.
+runs:
+  using: composite
+  steps:
+    # The module cache is one entry every kind of job shares, saved by
+    # static-build alone (go-cache-save's `modules`), so the repository's cache
+    # budget holds one copy of it instead of one per kind. Its key has the parts
+    # go-cache-restore gives a build cache's, for the same reasons, and so has
+    # the prefix go-cache-save deletes by.
+    - name: Resolve the Go module cache key
+      id: keys
+      shell: bash
+      run: |
+        prefix="gomod-${ImageOS}-$(go env GOARCH)-$(go env GOVERSION)-"
+        delete_prefix="gomod-${ImageOS}-$(go env GOARCH)-"
+        {
+          echo "mod-dir=$(go env GOMODCACHE)"
+          echo "prefix=$prefix"
+        } >> "$GITHUB_OUTPUT"
+        {
+          echo "GO_MOD_CACHE_DIR=$(go env GOMODCACHE)"
+          echo "GO_MODULES_CACHE_KEY=${prefix}${GITHUB_SHA}"
+          echo "GO_MODULES_DELETE_PREFIX=${delete_prefix}"
+        } >> "$GITHUB_ENV"
+
+    - name: Restore Go module cache
+      id: restore
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.keys.outputs.mod-dir }}
+        key: ${{ steps.keys.outputs.prefix }}${{ github.sha }}
+        restore-keys: ${{ steps.keys.outputs.prefix }}
+
+    # go-cache-save skips the save of an entry this commit already saved.
+    - name: Record an exact module cache hit
+      shell: bash
+      env:
+        HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: echo "GO_MODULES_EXACT_HIT=$HIT" >> "$GITHUB_ENV"

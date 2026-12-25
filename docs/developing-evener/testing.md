@@ -23,6 +23,22 @@ Use this boundary when adding or fixing tests:
   `EVENER_LIVE_TESTS=1` style environment variable in addition to the provider
   credential. A provider key by itself must never make the default suite issue
   live requests.
+- Default tests reach only this machine, whatever provider settings the
+  environment holds. `internal/loopbackguard` holds these packages to it:
+  `./agent`, `./cmd/evener`, `./cmd/evener/internal/launchcheck`, and
+  `./cmd/evener-hub` with its `internal/hubcore` and `internal/fspaths`. Their
+  run exits non-zero, although every test passed, when a request made through
+  `http.DefaultTransport` or a clone of it goes anywhere but loopback. The guard
+  does not see what a started process asks for; the end-to-end hub stack sends
+  that to a proxy that refuses it, and fails the test. In any other package
+  nothing checks, so give a test there a local server or a scripted provider.
+- The guarded packages but `./agent` also clear Evener's configuration and the
+  provider variables (`loopbackguard.HostConfigEnvVars`), and so does
+  `TestInstallTarget` for the binary it installs. A test in `./agent` that
+  depends on such a variable sets it. The hub packages and `TestInstallTarget`
+  run what they start with `EVENER_OFFLINE=1`.
+- The live opt-ins above keep the provider settings, and lift the guard and the
+  end-to-end proxy.
 - Do not use sleeps, polling races, or large string snapshots to prove behavior
   when a structured event, state field, file result, or fake transport script can
   prove the same contract.
@@ -602,13 +618,13 @@ required aggregate job passes only when every part does:
 | required job | lanes | parts |
 | --- | --- | --- |
 | `web` | `web-unit` (`make test-web WEB_PART=`) | `checks` (typecheck, lint and the script tests) and `k/5`, vitest's own shards |
-| | `web-browser` (`make test-web-browser`) | |
+| | `web-browser` (`make test-web-browser WEB_TYPECHECK=elsewhere`, because `checks` runs the typecheck) | |
 | `tests` | `tests-parts` (`ROOT_FULL=1 WEB=0 make test TEST_SCOPE=root TEST_ROOT_PART=`) | `hub-1/2`, `hub-2/2`, `cli`, `repo`, `index`, `internal`, `rest` |
 | | `tests-parts` (`TEST_SCOPE=agent TEST_AGENT_PART=`) | `agent-1`, `agent-2` |
 | | `tests-parts` (`TEST_SCOPE=nonroot TEST_AGENT_PART=subpackages`) | `nonroot-rest` (the agent module's subpackages and every other module) |
 | | `hub-integration` (`make test-hub-integration`) | |
-| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/4` to `hub-4/4`, `cli`, `repo`, `index`, `internal`, `rest` |
-| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/3` to `3/3`, `subpackages` |
+| `race-root` | `race-root-parts` (`make test-race RACE_SCOPE=root RACE_ROOT_PART=`) | `hub-1/8` to `hub-8/8`, `cli`, `repo`, `index`, `internal`, `rest` |
+| `race-modules` | `race-module-shards` (`make test-race RACE_SCOPE=agent RACE_AGENT_PART=`) | `1/6` to `6/6`, `subpackages` |
 | | `race-module-shards` (`RACE_SCOPE=nonagent`) | |
 
 The native gate runs as `make test-native-checks` and two shards of `make
@@ -628,6 +644,18 @@ the selections add up to the whole; the runners' tests, and the frontend's
 `scripts/vitest-shards.test.mjs` for vitest's own shards, check that a selection
 runs what it names. A lane with one more part needs the matrix cell, the part
 count its step passes, and the cell's entry in `cmd/evener-cilanes/lanes.go`.
+
+Every part pays for its runner's setup and for compiling the whole test binary
+again, so a part more is worth it only in a lane that ends the run: today the
+race runs of `agent` and `cmd/evener-hub`.
+
+Inside a job, steps that do not need each other run side by side: a step with
+`background: true` lets the next one start, and `wait-all:` waits for every
+background step before it. What a background step restores, installs or puts into
+the environment reaches only the steps after that wait, and
+`TestBackgroundStepsAreWaitedFor` fails when a command that needs it comes
+first. The split Go lanes unpack the module cache beside the build cache this
+way.
 
 Every CI job carries a `timeout-minutes` of about three times its slowest green
 run, never under twenty minutes, so a hang ends in tens of minutes rather than
@@ -1143,8 +1171,7 @@ go run ./cmd/evener-cilanes/bin --base origin/main
 passing, so every required check is an aggregate that always runs: `web`,
 `static`, `race-root`, `race-modules`, `tests` and `fuzz` accept a skipped lane
 only when the `changes` job named it, and a
-cancelled run or a skip in a merge group still fails them, except that of
-`timing-budget`, which no merge group runs. Matrix cells are
+cancelled run or a skip in a merge group still fails them. Matrix cells are
 dropped through `matrix.exclude`, and a job is named in `skip` only when all
 its cells are.
 
@@ -1192,8 +1219,8 @@ What is cached, and where it is saved:
   push (`go test -exec true` builds every test binary and runs none); what no job
   saves would be compiled on every run. `TestSplitLanesShareOneCacheKindWithOneSaver` pins
   both.
-- **Go module cache, one entry for every kind**, `gomod-…`, saved by
-  `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
+- **Go module cache, one entry for every kind**, `gomod-…`, restored by
+  `.github/actions/go-modules-restore` and saved by `static-build` alone (go-cache-save's `modules: "true"`). A job that needs a
   module the entry lacks downloads it on each run.
 - **golangci-lint analysis caches**, `golangci-lint-…` and
   `golangci-lint-tagged-…`, tens of megabytes each with the linter's own binary
@@ -1280,7 +1307,6 @@ that compiles the most. If the job needs its own kind, read the size of a
 comparable kind's newest entry, add it to the current total, and keep the total
 under 6GB. Restore with go-cache-restore (or setup-toolchain's
 `go-cache-kind`), and save with go-cache-save after the job's last Go step.
-Swift qualification builds in the runner’s local DerivedData directory.
 
 To read the budget, list the entries and the total:
 
@@ -1295,6 +1321,42 @@ Every entry should be on `refs/heads/main`, one per prefix, apart from a
 release workflow's tag-scoped entries. `cache-prune`'s log prints the total
 after each main push.
 
+### Saved iPhone Builds
+
+The `archive` and `simulator` lanes of `.github/workflows/ios-swift.yml` start
+from Xcode's compile cache as main last left it. A push to main that starts the
+workflow restores nothing, builds from scratch, and uploads its two caches (the
+Release archive's, and that of the Debug app with its tests) as workflow
+artifacts, which have no share in the 10GB and expire after 7 days. Pull
+requests and merge groups restore the newest one of their kind before they
+build. `ios/scripts/saved-build.sh` does both.
+
+Xcode looks each compile up by the content of everything it reads and by its
+flags, so a changed file, and whatever imports it, is compiled. Only compiled
+output is reused: each run of a lane still links its products and runs all of
+its tests or bundle checks.
+
+- **Only main's own builds are restored.** Any pull request can upload an
+  artifact under any name, so the script takes artifacts only from the
+  workflow's pushes to main. GitHub lists a push of a tag named `main` among
+  those, so the script also asks whether main holds the run's commit.
+- **A saved build cannot fail a lane.** Restoring, packing and uploading all
+  continue on error. A restore unpacks beside the cache's place and moves it
+  there only when it is whole, so a missing, expired or damaged artifact means
+  a build from scratch.
+- **A dispatched run starts from nothing.** To check a saved build under
+  suspicion, dispatch the workflow on the branch and compare.
+- **The name carries the runner image and the Xcode build** that filled the
+  cache. After GitHub updates either, lanes build from scratch until the next
+  push to main that starts the workflow.
+
+`TestIOSSavedBuildsCannotFailALane` pins who may save and restore.
+`TestIOSSavedBuildReachesTheNextBuild` runs each lane's shipped steps for a push
+and then for a pull request, against stubs of GitHub and Xcode.
+
+The other iPhone lanes compile from scratch. `distribution` installs its Ruby
+gems from setup-ruby's own entry in the Actions cache.
+
 ## The Test Timing Ratchet
 
 `make test-timing-budget` budgets each Go package's test CPU time, plus one
@@ -1308,8 +1370,8 @@ When the ratchet fails, the fix is the test, not the number. Re-measuring,
 re-blessing or widening a budget to clear a failing run records the load
 dependence instead of removing it: restructure the test so it no longer
 depends on elapsed time. A uniformly slow host is not a regression — the
-failure limits scale by the run's own medians (see [Scaling by the Run's
-Speed](#scaling-by-the-runs-speed)) — but a package or test genuinely over
+failure limits scale by how slow the runner was (see [Scaling by the Runner's
+Speed](#scaling-by-the-runners-speed)) — but a package or test genuinely over
 its budget gets faster, never re-blessed.
 
 In CI the check is a job of its own, `timing-budget`, over the rows the parts
@@ -1358,20 +1420,30 @@ its shard processes' CPU into one `CPU` row; its `SUM` row is the shard phase's
 wall time. A Go package that ran tests and has no `CPU` row is a broken
 measurement, nonzero in every mode, never judged by its wall time instead.
 
-### Scaling by the Run's Speed
+### Scaling by the Runner's Speed
 
 Runners differ: on one commit an EPYC 9V45 runner ran the root lane about 25%
 faster than a Xeon 8370C or EPYC 7763, in CPU and wall time alike. Failure
-limits therefore scale by the run's slowdown, the median measured/budget ratio
-over at least three packages budgeted at 5s or more, when above 1, so a
-uniformly slow runner does not fail the gate while one package far above its
-peers still does. Each measure has its own median: the CPU median scales the
-CPU limit, and the wall median scales the wall backstop, the wall rule for
-rows without CPU, and the named per-test ceilings, which are wall times.
-CI judges the root module's rows, the other modules' and the frontend's apart,
-each with its own medians. The parts of a lane run on different runners, so a
-part whose runner alone is slow is scaled only as far as it moves its module's
-median.
+limits therefore scale by the runner's slowdown, the median measured/budget
+ratio of the other packages it measured, when above 1, so a uniformly slow
+runner does not fail the gate while one package far above its neighbours still
+does. A package's own ratio stays out of its median, or one that got more
+expensive would raise its own limit. Each measure has its own median: the CPU
+median scales the CPU limit, and the wall median scales the wall backstop, the
+wall rule for rows without CPU, and the named per-test ceilings, which are wall
+times.
+
+The parts of a lane run on different runners, so the check gets one rows file
+per part and judges each by its own medians. A slow runner excuses only what it
+measured, and a package split over several parts is held to its budget by the
+sum of its shares, each scaled by its own runner. Only a package that the part
+measured whole and that is budgeted above the 2s floor counts toward a median:
+the floor says nothing about what a package costs. With fewer than three such
+neighbours a package is held to the plain limits, because one or two ratios
+cannot tell a slow runner from a package that got more expensive. The parts that
+run a single package (`root-hub-*`, `root-cli`, `root-repo`, `root-index`,
+`agent-*`) and the frontend's are always in that case.
+
 Warnings stay on the raw ratio. Across five runs of one commit on three CPU
 models, a package's CPU after scaling varied by at most 1.14x run to run
 (`internal/plugins`, which drives real git, 1.27x), its wall time by up to
@@ -1503,14 +1575,11 @@ whole budget. A part that writes no file fails rather than leaving its packages
 unbudgeted. A breach is in the uploaded rows, so re-running `timing-budget` alone
 repeats it; re-run the part that measured the package.
 
-The budget blocks a pull request's run and a push to main. A merge group skips
-`timing-budget`, and `web` and `tests` accept that skip there and nowhere else: a
-breach, most often the runner's load, would remove every member from the queue.
-A slowdown is caught by the pull request's own run before the queue. One that
-only the merged result shows, or that a pull request's run skipped the lanes to
-measure, is caught after the merge by main's run of the same commit, which turns
-red. When every measuring part was skipped there are no rows, and the check
-passes; a part that ran and left none still fails.
+The budget blocks a pull request's run and a push to main. A merge-group run
+checks with the warn-only policy (`--local`): it reports a breach without
+failing the job, and still fails on a broken measurement. Each member's
+pull-request run already enforced the budget on that change, and a wall-time
+breach in the group would remove every member from the queue.
 
 The frontend's row is one number for the whole suite, so it cannot say which
 test file grew. Each vitest part of `web-unit` keeps the JSON report the number was
@@ -1550,11 +1619,10 @@ A test that does not execute is worse than a missing test: it reports the covera
 without providing it, and the suite stays green either way. Several shapes in
 this repo produce one, and none announces itself.
 
-**Registered `check*` functions.** Several packages drive their behavioral
+**Registered `check*` functions.** `internal/launchconfig` drives its behavioral
 contracts through a fuzz entry point that replays one check selected by the fuzz
-input: `FuzzFSPathsBehaviorProgram` and friends in `cmd/evener-hub/internal/`
-(`fspaths`, `hostlock`, `hubedge`, `launchconfig`). A `check*(t *testing.T)`
-function in those packages runs **only** if it appears in its `checks :=
+input, `FuzzLaunchConfigBehaviorProgram`. A `check*(t *testing.T)` function in
+that package runs **only** if it appears in the target's `checks :=
 []func(*testing.T){…}` seed table. Write one, forget the table entry, and `go
 test` passes without ever calling it.
 
@@ -1562,7 +1630,7 @@ The reachability proxy is `golangci-lint run ./path/to/pkg/`, whose `unused`
 linter reports the unregistered check as a dead function:
 
 ```
-paths_test.go:411:6: func checkSanitizeDirPrefix_PreservesLoneTrailingDot is unused (unused)
+api_log_test.go:33:6: func checkMerge_APILog is unused (unused)
 ```
 
 `go vet` does **not** catch this. Run the linter after adding a check, and state

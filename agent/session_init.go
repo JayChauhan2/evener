@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"iter"
-	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -539,9 +538,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	defer releaseConstructorApps(env, &initComplete)
 	jobClock := cfg.bindJobActivityClock(sessionID)
 	cfg.StateDir = canonicalStateDir(cfg.StateDir)
-	if err := ensurePrivateSessionStateRoots(&cfg, sessionID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 	clientMutations, err := newClientMutationStore(cfg.StateDir, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("load client mutation state: %w", err)
@@ -907,7 +904,9 @@ type RestoreSessionConfig struct {
 	// parentMemoryProjectID is a delegate's binding (spawn names its parent):
 	// the live parent's, replacing whatever the delegate saved.
 	parentMemoryProjectID string
-	StateDir              string
+	// PeerMessaging is the hub's current switch; see SessionConfig.
+	PeerMessaging bool
+	StateDir      string
 	// MCPOAuthStoreRoot is the restorer's host-local MCP OAuth credential store
 	// root; runtime-only, replacing whatever the snapshot could not carry.
 	MCPOAuthStoreRoot string
@@ -1021,6 +1020,10 @@ type RestoreSessionConfig struct {
 	// ApproveProjectMCP carries SessionConfig.ApproveProjectMCP, which a persisted
 	// snapshot cannot hold.
 	ApproveProjectMCP mcpconfig.ProjectApproval
+
+	// UserMCPConfigFiles are MCP config files the user names for this launch. The
+	// session keeps its saved files; one that is also here is the user's own.
+	UserMCPConfigFiles []string
 
 	// ForceRealIO carries through to the restored Session's SessionConfig.
 	// See SessionConfig.ForceRealIO's own comment (session_config.go) - the
@@ -1153,6 +1156,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
+	cfg.PeerMessaging = restoreCfg.PeerMessaging
 	cfg.Project = restoreCfg.Project
 	cfg.ResolveProfile = restoreCfg.ResolveProfile
 	cfg.AcquireSessionOwnership = restoreCfg.AcquireSessionOwnership
@@ -1190,6 +1194,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	cfg.AgentsDocPath = strings.TrimSpace(restoreCfg.AgentsDocPath)
 	cfg.StartupMCPProjectEvidence = restoreCfg.StartupMCPProjectEvidence
 	cfg.ApproveProjectMCP = restoreCfg.ApproveProjectMCP
+	cfg.ProjectMCPConfigFiles = restoredProjectMCPConfigFiles(cfg, env.WorkingDirectory(), restoreCfg.UserMCPConfigFiles)
 	if strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation) != "" {
 		cfg.OpenAIResponsesContinuation = strings.TrimSpace(restoreCfg.OpenAIResponsesContinuation)
 	}
@@ -1275,9 +1280,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 	}()
 	// After the transcript is accepted, so a resume refused for a damaged
 	// transcript leaves the state dir exactly as it found it.
-	if err := ensurePrivateSessionStateRoots(&cfg, meta.ID); err != nil {
-		return nil, err
-	}
+	prepareSessionStateDirs(cfg)
 
 	// Engage enforcement for the RESUMED session from its PERSISTED mode. The flag
 	// layer governs only a fresh session; on resume the persisted request is
@@ -3218,7 +3221,7 @@ func (s *Session) initMCP() error {
 	env := s.currentEnv()
 	sandboxed := s.mcpProjectLayerIsSandboxedWithoutLaunchTrust(env)
 	configs, reach, configEvidence, cfgWarnings, err := mcpconfig.DiscoverWithCLIOnlyAndEvidenceForProjectEnv(
-		env, s.cfg.MCPConfigFiles, s.cfg.MCPInline,
+		env, s.cfg.mcpConfigFiles(env), s.cfg.MCPInline,
 		s.cfg.StartupMCPProjectEvidence, sandboxed,
 		s.mcpHostNetworkDisabled(env), s.cfg.ApproveProjectMCP)
 	if err != nil {
@@ -3639,21 +3642,12 @@ func PickFreshSessionID(env execenv.ExecutionEnvironment, cfg *SessionConfig) er
 	return nil
 }
 
-// ensurePrivateSessionStateRoots makes every state root the session writes
-// under owner-only: the root its state dir belongs to and, when memory is on,
-// the root native memory lives under, which is the default state root even
-// when the state dir was chosen explicitly. A memory root that cannot be made
-// owner-only leaves memory unavailable rather than failing the session.
-func ensurePrivateSessionStateRoots(cfg *SessionConfig, sessionID string) error {
-	if err := userdirs.EnsurePrivateSessionStateRoot(cfg.StateDir); err != nil {
-		return err
+// prepareSessionStateDirs readies every directory the session keeps state in:
+// its state dir and, when memory is on, the root native memory lives under,
+// which is the default state root even when the state dir was chosen explicitly.
+func prepareSessionStateDirs(cfg SessionConfig) {
+	userdirs.PrepareStateDir(cfg.StateDir)
+	if !memoryNamespaceUnavailable(cfg) {
+		userdirs.PrepareStateDir(cfg.MemoryStateRoot)
 	}
-	if memoryNamespaceUnavailable(*cfg) {
-		return nil
-	}
-	if err := userdirs.EnsurePrivateStateRoot(cfg.MemoryStateRoot); err != nil {
-		slog.Warn("memory unavailable", "session", sessionID, "error", err)
-		cfg.MemoryStateRoot = ""
-	}
-	return nil
 }
