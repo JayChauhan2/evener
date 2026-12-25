@@ -1,6 +1,9 @@
 package cilanes
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // A lane is one CI job, or one cell of a job's matrix, that a pull request
 // may skip. Jobs absent from the catalog always run.
@@ -29,40 +32,59 @@ func (l lane) id() string {
 }
 
 const (
+	repoPackage      = "."
+	indexPackage     = "internal/transcriptindex"
 	hubPackage       = "cmd/evener-hub"
+	cliPackage       = "cmd/evener"
 	devBinaryPackage = "cmd/evener-dev/bin"
+	gateBinary       = "cmd/evener-dev/gatebin"
+	sandboxPackage   = "agent/sandbox"
 )
 
-// InModule matches the packages of one workspace module.
-func InModule(moduleDir string) func(string, string) bool {
+func inModule(moduleDir string) func(string, string) bool {
 	return func(_, m string) bool { return m == moduleDir }
 }
 
-// OutsideModules matches the packages of every module but these.
-func OutsideModules(moduleDirs ...string) func(string, string) bool {
+func outsideModules(moduleDirs ...string) func(string, string) bool {
 	return func(_, m string) bool { return !slices.Contains(moduleDirs, m) }
 }
+
+func anyPackage(string, string) bool { return true }
 
 func isPackage(dirs ...string) func(string, string) bool {
 	return func(dir, _ string) bool { return slices.Contains(dirs, dir) }
 }
 
-// orDevBinary adds the dev binary to the packages a lane runs, for the lanes
+// orGateBinary adds the gate binary to the packages a lane runs, for the lanes
 // whose tests it runs.
-func orDevBinary(runs func(string, string) bool) func(string, string) bool {
-	return func(dir, m string) bool { return dir == devBinaryPackage || runs(dir, m) }
+func orGateBinary(runs func(string, string) bool) func(string, string) bool {
+	return func(dir, m string) bool { return dir == gateBinary || runs(dir, m) }
+}
+
+// internalRootPackage is the root module's internal part.
+func internalRootPackage(dir, moduleDir string) bool {
+	return moduleDir == "." && strings.HasPrefix(dir, "internal/") && dir != indexPackage
+}
+
+// otherRootPackage is the root module's rest part: every package no other part
+// runs.
+func otherRootPackage(dir, moduleDir string) bool {
+	return moduleDir == "." && !internalRootPackage(dir, moduleDir) &&
+		!slices.Contains([]string{repoPackage, indexPackage, hubPackage, cliPackage}, dir)
 }
 
 // catalog lists the skippable lanes in ci.yml's job order, with what each
-// one runs. web-unit runs the frontend gate through the dev binary, and
+// one runs. web-unit runs the frontend gate through the gate binary, and
 // web-browser runs the Playwright E2E smoke suite against the built hub and
 // evener-dev web-e2e-server; static-build's make build compiles the frontend
-// into the hub. The matrix lanes mirror make test's TEST_SCOPE and make
-// test-race's RACE_SCOPE and RACE_ROOT_PART, and race-module-shards splits the
-// agent module across two cells by RACE_AGENT_PART; the dev binary runs the
-// tests of them all. make fuzz replays the seed corpus in every module.
+// into the hub. The per-cell lanes mirror make test's TEST_SCOPE and
+// TEST_ROOT_PART and make test-race's RACE_SCOPE, RACE_ROOT_PART and
+// RACE_AGENT_PART, and the gate binary runs the tests of them all; the root-repo
+// part also runs agent/sandbox's tests that need a real bwrap. web-unit and
+// native are matrix jobs whose cells split one suite, so each runs or skips
+// whole. make fuzz replays the seed corpus in every module.
 var catalog = []lane{
-	{job: "web-unit", typeScript: true, runsPackage: isPackage(devBinaryPackage)},
+	{job: "web-unit", typeScript: true, runsPackage: isPackage(gateBinary)},
 	{job: "web-browser", typeScript: true, runsPackage: isPackage(hubPackage, devBinaryPackage)},
 	{job: "native", typeScript: true},
 	{job: "api-package", typeScript: true},
@@ -70,15 +92,51 @@ var catalog = []lane{
 	{job: "lint-golangci", goSource: true},
 	{job: "lint-tagged", goSource: true},
 	{job: "fuzz-checks", goSource: true},
-	{job: "race-root-parts", cell: "hub", runsPackage: orDevBinary(isPackage(hubPackage))},
-	{job: "race-root-parts", cell: "rest", runsPackage: orDevBinary(func(dir, m string) bool { return m == "." && dir != hubPackage })},
-	{job: "race-module-shards", cell: "agent-1", runsPackage: orDevBinary(InModule("agent"))},
-	{job: "race-module-shards", cell: "agent-2", runsPackage: orDevBinary(InModule("agent"))},
-	{job: "race-module-shards", cell: "nonagent", runsPackage: orDevBinary(OutsideModules(".", "agent"))},
-	{job: "tests-parts", cell: "root", runsPackage: orDevBinary(InModule("."))},
-	{job: "tests-parts", cell: "nonroot", runsPackage: orDevBinary(OutsideModules("."))},
+	{job: "race-root-parts", cell: "hub-1", runsPackage: orGateBinary(isPackage(hubPackage))},
+	{job: "race-root-parts", cell: "hub-2", runsPackage: orGateBinary(isPackage(hubPackage))},
+	{job: "race-root-parts", cell: "hub-3", runsPackage: orGateBinary(isPackage(hubPackage))},
+	{job: "race-root-parts", cell: "hub-4", runsPackage: orGateBinary(isPackage(hubPackage))},
+	{job: "race-root-parts", cell: "cli", runsPackage: orGateBinary(isPackage(cliPackage))},
+	{job: "race-root-parts", cell: "repo", runsPackage: orGateBinary(isPackage(repoPackage))},
+	{job: "race-root-parts", cell: "index", runsPackage: orGateBinary(isPackage(indexPackage))},
+	{job: "race-root-parts", cell: "internal", runsPackage: orGateBinary(internalRootPackage)},
+	{job: "race-root-parts", cell: "rest", runsPackage: orGateBinary(otherRootPackage)},
+	{job: "race-module-shards", cell: "agent-1", runsPackage: orGateBinary(inModule("agent"))},
+	{job: "race-module-shards", cell: "agent-2", runsPackage: orGateBinary(inModule("agent"))},
+	{job: "race-module-shards", cell: "agent-3", runsPackage: orGateBinary(inModule("agent"))},
+	{job: "race-module-shards", cell: "agent-subpackages", runsPackage: orGateBinary(inModule("agent"))},
+	{job: "race-module-shards", cell: "nonagent", runsPackage: orGateBinary(outsideModules(".", "agent"))},
+	{job: "tests-parts", cell: "root-hub-1", runsPackage: orGateBinary(isPackage(hubPackage))},
+	{job: "tests-parts", cell: "root-hub-2", runsPackage: orGateBinary(isPackage(hubPackage))},
+	{job: "tests-parts", cell: "root-cli", runsPackage: orGateBinary(isPackage(cliPackage))},
+	{job: "tests-parts", cell: "root-repo", runsPackage: orGateBinary(isPackage(repoPackage, sandboxPackage))},
+	{job: "tests-parts", cell: "root-index", runsPackage: orGateBinary(isPackage(indexPackage))},
+	{job: "tests-parts", cell: "root-internal", runsPackage: orGateBinary(internalRootPackage)},
+	{job: "tests-parts", cell: "root-rest", runsPackage: orGateBinary(otherRootPackage)},
+	{job: "tests-parts", cell: "agent-1", runsPackage: orGateBinary(inModule("agent"))},
+	{job: "tests-parts", cell: "agent-2", runsPackage: orGateBinary(inModule("agent"))},
+	{job: "tests-parts", cell: "nonroot-rest", runsPackage: orGateBinary(outsideModules("."))},
 	{job: "hub-integration", runsPackage: isPackage(hubPackage)},
-	{job: "fuzz", runsPackage: func(string, string) bool { return true }},
+	{job: "fuzz-parts", cell: "agent", runsPackage: anyPackage},
+	{job: "fuzz-parts", cell: "others", runsPackage: anyPackage},
+}
+
+// A Cell is one cell of a job listed by cell, and the packages whose tests it
+// runs.
+type Cell struct {
+	Name        string
+	RunsPackage func(dir, moduleDir string) bool
+}
+
+// Cells are the catalog's cells of a job.
+func Cells(job string) []Cell {
+	var cells []Cell
+	for _, l := range catalog {
+		if l.job == job {
+			cells = append(cells, Cell{l.cell, l.runsPackage})
+		}
+	}
+	return cells
 }
 
 // matrixKeys names each matrix job's matrix variable in ci.yml.
@@ -86,6 +144,7 @@ var matrixKeys = map[string]string{
 	"race-root-parts":    "part",
 	"race-module-shards": "scope",
 	"tests-parts":        "scope",
+	"fuzz-parts":         "part",
 }
 
 // typeScriptTrees are the directories the TypeScript lanes build and test.
