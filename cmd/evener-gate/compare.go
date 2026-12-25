@@ -114,8 +114,8 @@ func (s store) holding(a *analysis, tip string, commits []string) (holds map[str
 }
 
 // change is a path at which another tree differs from this one, and the file's
-// mode in each: 000000 where there is none.
-type change struct{ path, here, there string }
+// mode and content in each: only zeros where there is none.
+type change struct{ path, here, there, blobHere, blobThere string }
 
 // changes lists, for each commit, the paths at which it differs from tip.
 func (s store) changes(tip string, commits []string) (map[string][]change, error) {
@@ -142,7 +142,7 @@ func (s store) changes(tip string, commits []string) (map[string][]change, error
 		if raw, ok := strings.CutPrefix(fields[i], ":"); ok && commit != "" && i+1 < len(fields) {
 			modes := strings.Fields(raw)
 			i++
-			found[commit] = append(found[commit], change{path: fields[i], here: modes[0], there: modes[1]})
+			found[commit] = append(found[commit], change{fields[i], modes[0], modes[1], modes[2], modes[3]})
 			continue
 		}
 		commit = fields[i]
@@ -155,8 +155,12 @@ func (s store) changes(tip string, commits []string) (map[string][]change, error
 
 // holds reports, for each lane of the catalog in order, whether a result from
 // a tree with these differences holds for this one: whether no path that
-// differs, added, changed or deleted, is one the lane reads.
+// differs, added, changed or deleted, is one the lane reads. Without the tree's
+// rules it holds only where nothing differs.
 func (a *analysis) holds(changes []change) []bool {
+	if a.ws == nil {
+		return slices.Repeat([]bool{len(changes) == 0}, len(catalog))
+	}
 	lanes := make([]bool, len(catalog))
 	for i := range lanes {
 		lanes[i] = true

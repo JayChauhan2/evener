@@ -135,26 +135,30 @@ func TestEveryLaneSaysWhoProvesIt(t *testing.T) {
 	}
 }
 
+// programJob builds the program for the judges of later runs, on main only.
+const programJob = "gate-program"
+
 // The shadow gate decides nothing: no job waits for one of its jobs, none of
-// its steps can fail its job, and neither job keeps a cancelled run, and so the
-// newer run of the same pull request, waiting.
+// its steps can fail its job, and none of them keeps a cancelled run, and so the
+// newer run of the same pull request, waiting. Only the program's job may fail,
+// on main and where it stops nothing.
 func TestTheShadowGateCannotReachAnotherJob(t *testing.T) {
 	workflow, _ := readRealWorkflow(t)
 	for name, job := range workflow {
 		if name == recordJob {
 			continue
 		}
-		if slices.Contains(job.Needs, judgeJob) || slices.Contains(job.Needs, recordJob) {
+		if slices.Contains(job.Needs, judgeJob) || slices.Contains(job.Needs, recordJob) || slices.Contains(job.Needs, programJob) {
 			t.Errorf("%s waits for the shadow gate", name)
 		}
 	}
-	for _, name := range []string{judgeJob, recordJob} {
+	for _, name := range []string{judgeJob, recordJob, programJob} {
 		job, ok := workflow[name]
 		if !ok || !job.ContinueOnError || len(job.Steps) == 0 {
 			t.Errorf("%s = %+v", name, job)
 		}
 		for i, step := range job.Steps {
-			if !step.ContinueOnError {
+			if !step.ContinueOnError && name != programJob {
 				t.Errorf("%s: step %d can fail the job", name, i)
 			}
 		}

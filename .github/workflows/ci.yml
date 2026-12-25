@@ -1187,9 +1187,10 @@ jobs:
   # skipped because they already passed on the same files, and after the lanes,
   # record sets each decision beside the lane's real result. It decides nothing:
   # no job needs either one, a failure in them fails nothing, and a cancelled run
-  # does not wait for them. On main, record leaves what the next judges start
-  # from: the index of ended runs, the gate's program, and what it read of main's
-  # files. They leave the caches alone.
+  # does not wait for them. On main, record leaves the index of ended runs that
+  # the next judges start from, and gate-program, as soon as main moves, the
+  # program that judges with what it read of main's files. They leave the caches
+  # alone.
   gate-shadow-judge:
     if: ${{ github.event.pull_request.head.repo.fork != true }}
     runs-on: ubuntu-24.04
@@ -1203,7 +1204,7 @@ jobs:
     steps:
       # The program decides which checks are skipped, so it is only ever taken
       # from where the index is: a push run of this workflow on this repository's
-      # main, whose commit main holds. It refuses a tree with another gate.
+      # main, whose commit main holds.
       - name: Judge this tree with the program that main built
         id: prebuilt
         continue-on-error: true
@@ -1218,7 +1219,7 @@ jobs:
           gh api --jq '.workflow_runs[]
             | select(.path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "main"
               and .repository.full_name == env.GITHUB_REPOSITORY and .head_repository.id == .repository.id)
-            | "\(.id) \(.head_sha)"' "$api/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20" > main-runs
+            | "\(.id) \(.head_sha)"' "$api/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20" > main-runs
           while read -r run commit; do
             artifact=$(gh api --jq '[.artifacts[] | select(.expired | not) | .id][0] // empty' "$api/actions/runs/$run/artifacts?name=gate-program")
             [ -n "$artifact" ] || continue
@@ -1295,8 +1296,7 @@ jobs:
           VERDICT: ${{ needs.gate-shadow-judge.outputs.verdict }}
         run: |
           printf %s "$VERDICT" > "$RUNNER_TEMP/verdict.json"
-          mkdir "$RUNNER_TEMP/gate-program"
-          go run ./cmd/evener-gate/bin record --verdict "$RUNNER_TEMP/verdict.json" --index "$RUNNER_TEMP/index.json" --facts "$RUNNER_TEMP/gate-program/facts.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          go run ./cmd/evener-gate/bin record --verdict "$RUNNER_TEMP/verdict.json" --index "$RUNNER_TEMP/index.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -1308,17 +1308,33 @@ jobs:
           retention-days: 30
           overwrite: true
 
-      - name: Build the program for the judges of later runs
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        continue-on-error: true
-        run: go build -trimpath -ldflags '-s -w' -o "$RUNNER_TEMP/gate-program/evener-gate" ./cmd/evener-gate/bin
+  gate-program:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+
+      - name: Build the gate and read main's files with it
+        run: |
+          mkdir "$RUNNER_TEMP/gate-program"
+          cd "$RUNNER_TEMP/gate-program"
+          go build -C "$GITHUB_WORKSPACE" -trimpath -ldflags '-s -w' -o "$PWD/evener-gate" ./cmd/evener-gate/bin
+          ./evener-gate facts --repo "$GITHUB_WORKSPACE" --facts facts.json
 
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        continue-on-error: true
         with:
           name: gate-program
           path: ${{ runner.temp }}/gate-program
-          if-no-files-found: ignore
-          retention-days: 3
+          retention-days: 7
           overwrite: true

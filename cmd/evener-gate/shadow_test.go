@@ -107,10 +107,11 @@ func archive(t *testing.T, files map[string]string) []byte {
 }
 
 const (
-	notFound      = "HTTP 404: Not Found"
-	latestOnMain  = "actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20"
-	firstRunsPage = "actions/workflows/ci.yml/runs?created&per_page=100&page=1"
-	rateLimit     = "rate_limit"
+	notFound       = "HTTP 404: Not Found"
+	latestOnMain   = "actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=20"
+	programsOnMain = "actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20"
+	firstRunsPage  = "actions/workflows/ci.yml/runs?created&per_page=100&page=1"
+	rateLimit      = "rate_limit"
 )
 
 func comparedToMain(o *observed) string {
@@ -142,6 +143,7 @@ func (s *githubStub) answers() {
 		answers[fmt.Sprintf("actions/runs/%d/artifacts?name=%s", o.Run.ID, indexArtifact)] = map[string]any{"artifacts": artifacts}
 	}
 	answers[latestOnMain] = map[string]any{"workflow_runs": onMain}
+	answers[programsOnMain] = map[string]any{"workflow_runs": onMain}
 	var listed bytes.Buffer
 	for _, run := range runs {
 		line, err := json.Marshal(run)
@@ -228,7 +230,7 @@ func (s session) try(name string) (code int, stdout, stderr string) {
 	s.t.Helper()
 	s.answers()
 	s.t.Setenv("GITHUB_RUN_ID", strconv.FormatInt(s.run.Run.ID, 10))
-	args := []string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index"), "--facts", filepath.Join(s.files, "facts")}
+	args := []string{name, "--repo", s.checkout, "--verdict", filepath.Join(s.files, "verdict"), "--index", filepath.Join(s.files, "index")}
 	if s.builtFrom != nil {
 		s.t.Setenv("GITHUB_SHA", s.run.Commit)
 		s.t.Setenv("GITHUB_SERVER_URL", "file://"+filepath.Join(s.dir, "server"))

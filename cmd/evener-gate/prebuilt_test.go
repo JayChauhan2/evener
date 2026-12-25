@@ -1,7 +1,9 @@
 package gate
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -9,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/gittest"
 )
@@ -19,6 +22,10 @@ func (s *githubStub) mainsProgram() *session {
 	jobs := s.session(s.prove("HEAD", 1))
 	jobs.judge()
 	jobs.record()
+	var problem strings.Builder
+	if code := Run([]string{"facts", "--repo", jobs.checkout, "--facts", filepath.Join(jobs.files, "facts")}, io.Discard, &problem); code != 0 {
+		s.t.Fatal(problem.String())
+	}
 	return &jobs
 }
 
@@ -56,24 +63,121 @@ func TestMainsProgramJudgesAsTheTreesOwnDoes(t *testing.T) {
 	}
 }
 
-// A tree that differs from main's in what the program is built from may have
-// rules that the program does not know.
-func TestMainsProgramRefusesATreeWithAnotherGate(t *testing.T) {
+// harmlessToTheGate are files that give a tree another gate than main's, or another toolchain
+// for it, and ask for nothing new.
+var harmlessToTheGate = map[string]string{
+	"go.mod": "module fixture.test/repo\n\ngo 1.27.1\n", "go.sum": "// changed\n", "go.work.sum": "// changed\n",
+	"cmd/evener-gate/lanes.go": "package changed\n", "cmd/evener-cilanes/lanes.go": "package changed\n",
+	"scripts/gate/run.sh": "true # changed\n", ".github/workflows/other.yml": "on: {push: {branches: ['${{ github.ref }}']}}\n",
+}
+
+// A program that main built does not know the rules of a tree with another
+// gate. What passed on that very tree, whoever ran it, passed by that tree's
+// own rules, and nothing else counts.
+func TestATreeWithAnotherGateReusesOnlyItsOwnResults(t *testing.T) {
 	s := newGithubStub(t)
 	main := s.mainsProgram()
 	base := s.resolve("HEAD")
-	for _, file := range []string{"go.mod", "go.sum", "go.work.sum", "cmd/evener-gate/lanes.go", "cmd/evener-cilanes/lanes.go", "scripts/gate/run.sh", ".github/workflows/other.yml"} {
-		content := "// changed\n"
-		if strings.HasSuffix(file, ".go") {
-			content = "package changed\n"
-		}
+	judge := func(run *observed) verdict {
+		jobs := s.session(run)
+		jobs.builtFrom = main
+		return jobs.judge()
+	}
+	for file, content := range harmlessToTheGate {
 		s.commit(map[string]*string{file: &content})
+		first := s.prove("HEAD", 1, startedBy("merge_group"))
+		if v := judge(first); v.Refused != "" || !v.OwnGate || v.decided(reused) != nil {
+			t.Errorf("%s: refused %q, reused %q of a tree nobody had tested", file, v.Refused, v.decided(reused))
+		}
+		gittest.Run(t, s.repo, "commit", "-q", "--allow-empty", "-m", "the same files")
+		s.prove("HEAD", 1, startedBy("workflow_dispatch"), failedJob("native"))
+		if v := judge(s.prove("HEAD", 1, startedBy("merge_group"))); !slices.Equal(v.decided(reused), reusable("native")) || !slices.Equal(v.decided(disputed), []string{"native"}) {
+			t.Errorf("%s: refused %q, reused %q, disputed %q", file, v.Refused, v.decided(reused), v.decided(disputed))
+		}
+		s.commit(map[string]*string{"docs/nobody-reads.md": new("new\n")})
+		if v := judge(s.prove("HEAD", 1, startedBy("merge_group"))); v.Refused != "" || v.decided(reused) != nil {
+			t.Errorf("%s: refused %q, reused %q of another tree", file, v.Refused, v.decided(reused))
+		}
+		s.runs = slices.DeleteFunc(s.runs, func(o *observed) bool { return o.Run.ID >= first.Run.ID })
+		gittest.Run(t, s.repo, "reset", "-q", "--hard", base)
+	}
+}
+
+// Two runs of one tree differ in their event, their commit and its history. A
+// script or a workflow that newly looks at those may do less in one run than in
+// the other, and the program that main built cannot tell.
+func TestAScriptThatAsksForMoreIsNotTrusted(t *testing.T) {
+	const (
+		script, action = "scripts/gate/run.sh", ".github/actions/setup/action.yml"
+		onMain         = "if: github.event_name == 'push', "
+	)
+	native := func(steps string) *string {
+		return new(strings.Replace(fixtureWorkflow(), "  native:\n", "  native:\n    steps:\n"+steps, 1))
+	}
+	composite := func(steps string) *string {
+		return new("inputs: {quick: {}}\nruns:\n  using: composite\n  steps:\n" + steps)
+	}
+	s := newGithubStub(t)
+	s.commit(map[string]*string{
+		script: new("git diff\n"), "make/testing.mk": new("test:\n"),
+		workflowFile: native("    - {run: one}\n    - {" + onMain + "run: two}\n"),
+		action:       composite("    - {run: one}\n    - {" + onMain + "run: two}\n"),
+	})
+	main := s.mainsProgram()
+	base := s.resolve("HEAD")
+	for name, tc := range map[string]struct {
+		edits   map[string]*string
+		refused string
+	}{
+		"what it asked before":              {map[string]*string{script: new("true\n  git diff\n")}, ""},
+		"nothing any more":                  {map[string]*string{script: new("true\n")}, ""},
+		"something else of git":             {map[string]*string{script: new("git log -1\n")}, machineryDiffers},
+		"the same of git twice":             {map[string]*string{script: new("git diff\ngit diff\n")}, machineryDiffers},
+		"the event":                         {map[string]*string{script: new("git diff\n[ \"$GITHUB_EVENT_NAME\" = push ]\n")}, machineryDiffers},
+		"GitHub, in a new script":           {map[string]*string{"scripts/gate/new.sh": new("gh api user\n")}, machineryDiffers},
+		"the commit's files":                {map[string]*string{"make/testing.mk": new("test:\n\tcat .git/HEAD\n")}, machineryDiffers},
+		"nothing more, in a job":            {map[string]*string{workflowFile: native("    - {run: changed}\n    - {" + onMain + "run: two}\n    - {run: three}\n")}, ""},
+		"the event before another step":     {map[string]*string{workflowFile: native("    - {" + onMain + "run: one}\n    - {run: two}\n")}, machineryDiffers},
+		"the event for a whole job":         {map[string]*string{workflowFile: native("    - {run: one}\n    if: github.event_name == 'push'\n")}, machineryDiffers},
+		"what an earlier step found":        {map[string]*string{workflowFile: native("    - {run: '${{ steps.one.outputs.quick }}'}\n")}, machineryDiffers},
+		"nothing more, in an action":        {map[string]*string{action: composite("    - {run: changed}\n    - {" + onMain + "run: two}\n")}, ""},
+		"the event elsewhere, in an action": {map[string]*string{action: composite("    - {" + onMain + "run: one}\n    - {run: two}\n")}, machineryDiffers},
+		"an input, in an action":            {map[string]*string{action: composite("    - {run: '${{ inputs.quick }}'}\n")}, machineryDiffers},
+	} {
+		s.commit(tc.edits)
+		s.prove("HEAD", 1, startedBy("workflow_dispatch"))
 		jobs := s.session(s.prove("HEAD", 1, startedBy("merge_group")))
 		jobs.builtFrom = main
-		if v := jobs.judge(); v.Refused != machineryDiffers || v.Checks != nil {
-			t.Errorf("%s: refused %q", file, v.Refused)
+		if v := jobs.judge(); v.Refused != tc.refused || (v.decided(reused) == nil) != (tc.refused != "") {
+			t.Errorf("a script asks for %s: refused %q, reused %q", name, v.Refused, v.decided(reused))
 		}
+		s.runs = s.runs[:1]
 		gittest.Run(t, s.repo, "reset", "-q", "--hard", base)
+	}
+}
+
+// The index keeps what failed longer than a pass lasts. When main was quiet for
+// longer than that, what failed in between is in no index, and is asked for.
+func TestAFailureWhileMainWasQuietIsNotForgotten(t *testing.T) {
+	const lane = "native"
+	s := newGithubStub(t)
+	main := s.mainsProgram()
+	quiet := s.now.Add(-passLifetime - 48*time.Hour)
+	x, err := readIndex(s.indexes[main.run.Run.ID])
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.To = quiet
+	if s.indexes[main.run.Run.ID], err = json.Marshal(x); err != nil {
+		t.Fatal(err)
+	}
+	s.prove("HEAD", 1, startedBy("merge_group"), failedJob(lane), func(o *observed) {
+		o.Run.CreatedAt = quiet.Add(24 * time.Hour)
+	})
+	jobs := s.session(s.prove("HEAD", 1, startedBy("merge_group")))
+	jobs.builtFrom = main
+	if v := jobs.judge(); v.Refused != "" || !slices.Equal(v.decided(disputed), []string{lane}) {
+		t.Errorf("refused %q, disputed %q", v.Refused, v.decided(disputed))
 	}
 }
 
@@ -131,7 +235,7 @@ func TestTheJudgeJobTakesOnlyMainsProgram(t *testing.T) {
 		"main lost the newer":         {func() { s.overrides[comparedToMain(newer)] = map[string]string{"status": "behind"} }, older},
 		"nobody says what main holds": {func() { s.overrides[comparedToMain(newer)] = nil }, nil},
 		"main is something new":       {func() { s.overrides[comparedToMain(newer)] = map[string]string{"status": "new"} }, nil},
-		"the runs are not listed":     {func() { s.overrides[latestOnMain] = nil }, nil},
+		"the runs are not listed":     {func() { s.overrides[programsOnMain] = nil }, nil},
 		"it is not handed over":       {func() { s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", newer.Run.ID)] = nil }, nil},
 		"the program fails": {func() {
 			s.overrides[fmt.Sprintf("actions/artifacts/%d/zip", newer.Run.ID)] = archive(t, map[string]string{"evener-gate": "#!/bin/sh\nexit 1\n"})

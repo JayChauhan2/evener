@@ -37,12 +37,21 @@ func analyzeTree(t *tree) (*analysis, error) {
 	if err != nil {
 		return nil, err
 	}
+	a, err := readLanes(t)
+	if err == nil {
+		a.ws = ws
+	}
+	return a, err
+}
+
+// readLanes reads only which lanes the tree's workflow has.
+func readLanes(t *tree) (*analysis, error) {
 	jobs, err := readWorkflowJobs(t)
 	if err != nil {
 		return nil, err
 	}
 	lanes, err := laneNames(jobs)
-	return &analysis{tree: t, ws: ws, jobs: jobs, lanes: lanes, readers: map[string][]bool{}}, err
+	return &analysis{tree: t, jobs: jobs, lanes: lanes, readers: map[string][]bool{}}, err
 }
 
 // readWorkflowJobs reads the jobs of ci.yml by id, with YAML anchors

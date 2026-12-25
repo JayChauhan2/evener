@@ -1208,6 +1208,31 @@ the embedding package and by the Go source lanes, whatever kind of file it is. A
 symbolic link, what it leads to, a submodule, C or assembly source beside Go
 source, and `cmd/evener-cilanes` and `cmd/evener-gate` are read by every lane.
 
+**Who judges.** The gate decides which checks a change can skip, so the change
+must not bring its own. As soon as main moves, main's run builds the program and
+leaves it as the artifact `gate-program`, with what it read of main's source
+files. The judge takes the newest one under the rules for the index below, and
+fetches from GitHub only the commit it judges and the sources that differ, so
+it needs neither a checkout nor a compiler. What the program was built from is
+the machinery (`.github`, `make`, `scripts`, the `Makefile`, `cmd/evener-cilanes`
+and `cmd/evener-gate`), `go.mod`, `go.work` and their sums. It compares those
+with the judged tree's:
+
+- **They are the same.** The rule above holds as it stands. An earlier result
+  counts only if its own commit had the same machinery too, since every check
+  reads that.
+- **They differ.** The program does not know what the checks of such a tree read,
+  and need not: only a result of this very tree counts, by whichever run. The
+  check did there what it would do here, unless it looks at more than the files.
+  Two runs of one tree differ in their event, their commit, its history and what
+  GitHub answers. So no result counts at all if a script has a new line that asks
+  git, GitHub or the run's own variables for something, or if a job or step of
+  `ci.yml` or of an action does that and is not in main's. A check main's program
+  has never heard of is not in the verdict, and always runs.
+
+When main has left no program, or it cannot judge, the tree's own copy of the
+gate does, as described under `machinery-differs`.
+
 **What is not known** could be a failure. What is not known of one run matters
 only where that run would:
 
@@ -1228,14 +1253,15 @@ is not known does every check run, and the verdict says why in one word:
 | `list-short` | the list of runs, or of this run's own earlier jobs, has fewer than GitHub counts |
 | `rate-limited`, `quota-low` | GitHub answers no more this hour, or less than a fifth of the token's requests is left |
 | `commits-missing` | GitHub says it no longer has the commit that main last tested |
-| `machinery-differs` | `.github`, `make`, `scripts`, the `Makefile`, `cmd/evener-cilanes` or `cmd/evener-gate` is not as in the last run on main that left an index |
+| `machinery-differs` | the tree has other machinery than main's program, and it asks for more; or the tree's own gate judged, and the machinery is not as in the last run on main that left an index |
 | `clock-differs` | the run itself began in the future |
 | `gate-failed` | anything else, such as a tree the rules cannot read |
 
 **The index** is the artifact `gate-index`, which `gate-shadow-record` leaves on
 main: GitHub's answers about the runs that have ended, so that a judge asks only
 about the few that are newer. It keeps a failure for 30 days, and GitHub keeps
-the last index as long, so a quiet spell forgets none. It is taken only
+the last index as long, so a quiet spell forgets none. A judge asks for every run
+since the index, however old that is. It is taken only
 from a run that GitHub says was started by a push to this repository's `main`
 and whose commit `main` holds, because the push of a tag called `main` looks the
 same but for that. A run elsewhere can leave whatever it likes. When GitHub does
@@ -1269,10 +1295,12 @@ To see one verdict, check out the commit a run tested and run
   `contradicted`, `unknown` and `unread` has been looked at.
 - Past merges have been replayed, with known failures among them, and no failure
   got through. The replay covers every way below.
-- The gate that judges a tree is built from main's commit. Today each run
-  builds it from the tree it judges, so a change that loosens the gate, or
-  shortens its list of machinery, is judged by its own looser rules in its own
-  merge group.
+- The tree's own copy of the gate no longer judges when main has left no program.
+  A change that loosens the gate, or shortens its list of machinery, would then
+  be judged by its own looser rules in its own merge group. Every check runs
+  instead.
+- A check that is not in the verdict runs, and no whole job is skipped while one
+  of its checks is not.
 - A job whose result is reused does not start, so that GitHub calls it
   `skipped`, which the gate reads as no result. If it started and ended early it
   would leave a new `success`, and a pass could stand in for the next one for
@@ -1302,8 +1330,13 @@ pass expires and why the shadow comes first.
 | A symbolic link, a submodule or a file's mode | `TestEveryLaneReadsWhatALinkLeadsTo`, `TestEveryLaneReadsASubmodulesCommit`, `TestAChangedModeCountsAgainstAResult` |
 | A run of a fork, of another workflow or of a pull request claims a pass | `TestOnlyTheRepositorysOwnRunsProve`, `TestOnlyMainsOwnRunLeavesAnIndex` |
 | A tag called `main` is pushed, and GitHub names its run as it does main's | `TestOnlyMainsOwnRunLeavesAnIndex` |
-| A tree changes the workflow, the scripts or the gate's rules | `TestATreeWithItsOwnMachineryReusesNothing` |
-| A tree changes the gate so that it no longer looks at that | open; the gate must be built from main's commit |
+| A tree changes the workflow, the scripts or the gate's rules | `TestATreeWithAnotherGateReusesOnlyItsOwnResults`, `TestATreeWithItsOwnMachineryReusesNothing` |
+| A tree changes a script so that it does less for one event than for another | `TestAScriptThatAsksForMoreIsNotTrusted` |
+| A changed script reads a variable that an unchanged step sets from the event | open; no check that can be reused has such a variable that makes it do less |
+| A test looks at the event, or at the commit's history or branch | open; no test names the event's variables |
+| A tree changes the gate so that it no longer looks at that | `TestTheJudgeJobTakesOnlyMainsProgram`; open while the tree's own gate judges in its place |
+| A run elsewhere leaves a program | `TestTheJudgeJobTakesOnlyMainsProgram` |
+| Main is quiet for longer than a pass lasts, and a run fails meanwhile | `TestAFailureWhileMainWasQuietIsNotForgotten` |
 | Part of a matrix has not passed, or two jobs share a name | `TestALaneSplitIntoPartsNeedsEveryPart`, `TestAWorkflowWhereTwoJobsShareALanesNameIsNotJudged` |
 | An answer of GitHub's is cut short, or a clock is wrong | `TestWithoutEveryAnswerEveryCheckRuns`, `TestWhatIsUnknownOfARunStaysWithItsFiles`, `TestAPassFromTheFutureIsNoPass` |
 | There are more runs than GitHub lists at once | `TestABusyWeekIsListedWhole` |

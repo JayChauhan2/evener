@@ -42,6 +42,15 @@ type knownFacts struct {
 	TypeScript map[string]sourceFacts `json:"typescript"`
 }
 
+// factsCommand writes what the rules read of the source files at HEAD.
+func factsCommand(repo, name string) error {
+	a, err := analyze(repo, "HEAD")
+	if err != nil {
+		return err
+	}
+	return write(name, a.tree.known)
+}
+
 func readKnownFacts(name string) (knownFacts, error) {
 	var known knownFacts
 	data, err := os.ReadFile(name)
