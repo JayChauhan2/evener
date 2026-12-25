@@ -33,7 +33,6 @@ import {
   type NotificationTone,
   type ParsedNotification,
   parseAnsiLines,
-  qualifySessionRef,
 } from "@evener/appwire-client";
 import { Fragment, type ReactNode } from "react";
 import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
@@ -379,16 +378,14 @@ export function NotificationCard({
   const scopedNotificationId = notificationDisclosureId(notification, sessionRef, disclosureId);
   const rawNotificationId = rawDisclosureId(scopedNotificationId);
   const completedDelegate = notification.type === "delegate" && notification.outcome === "completed";
-  // Another session is nobody's child: its message opens it on its own.
-  const fromSession = notification.type === "session";
   const disclosure = useTranscriptDisclosure({
     scope: disclosureScope,
     id: scopedNotificationId,
-    defaultOpen: completedDelegate || fromSession || expandDetailsByDefault(context.config),
+    defaultOpen: completedDelegate || expandDetailsByDefault(context.config),
   });
-  // The head's open control opens a conversation, so only a delegate's
-  // notification and another session's message earn it: their ref names a
-  // session's thread. A job notification is not a subagent
+  // The head's open affordance is the SUBAGENT control, so only a delegate
+  // notification earns it: its transcript_ref, when a frame carries one,
+  // names a child session's thread. A job notification is not a subagent
   // report - its transcript_ref is the read_transcript ref for retained
   // output ("job:<id>", agent/job_notify.go's jobTranscriptRef), which opens
   // the job-log surface rather than a subagent transcript - so job
@@ -410,11 +407,8 @@ export function NotificationCard({
       delegateView === undefined,
   );
   const resolvedRef = delegateView?.kind === "delegate" ? entityOpenTarget(delegateView)?.ref : undefined;
-  const notifiedRef =
-    notification.type === "delegate" || notification.type === "session"
-      ? [notification.transcriptRef, resolvedRef].find(isValidTranscriptRef)
-      : undefined;
-  const transcriptRef = notifiedRef && sessionRef ? qualifySessionRef(notifiedRef, sessionRef) : notifiedRef;
+  const transcriptRef =
+    notification.type === "delegate" ? [notification.transcriptRef, resolvedRef].find(isValidTranscriptRef) : undefined;
   // The delegate head's identity (mockups 24-delegate-complete §A): the name
   // is the shared entity-card trigger, with the ending a failed or stopped run
   // appends riding after it - the same composition the parser's `secondary`
@@ -456,11 +450,7 @@ export function NotificationCard({
   // Disclosure, on the summary's line.
   const openControl = transcriptRef ? (
     <span className={CLASS.openTrailing}>
-      <OpenTranscriptButton
-        transcriptRef={transcriptRef}
-        parentRef={fromSession ? undefined : sessionRef}
-        label={fromSession ? "Open session" : "Open subagent"}
-      />
+      <OpenTranscriptButton transcriptRef={transcriptRef} parentRef={sessionRef} label="Open subagent" />
     </span>
   ) : null;
   // The head's identity for a reader of the DOM: the notification's type,
@@ -526,7 +516,7 @@ export function NotificationCard({
                   </pre>
                 )}
                 {notification.message ? (
-                  notification.type === "delegate" || fromSession ? (
+                  notification.type === "delegate" ? (
                     <MarkdownBubble source={boundedMessage(notification.message)} dataTestId="notification-message" />
                   ) : (
                     <div className={CLASS.excerpt} data-testid="notification-field-excerpt">

@@ -51,7 +51,7 @@ jobs:
   # main safe from a wrong skip, which can only bounce a pull request in the
   # merge queue.
   changes:
-    if: false
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -90,8 +90,8 @@ jobs:
   # when the changes job fails (!cancelled() instead of the implicit
   # success()).
   web-unit:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'web-unit') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -164,8 +164,8 @@ jobs:
 
   # Production frontend build + Playwright E2E smoke suite against real evener hub + fakellm.
   web-browser:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'web-browser') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -222,7 +222,7 @@ jobs:
           if-no-files-found: ignore
 
   web:
-    if: false
+    if: always()
     needs: [changes, web-unit, web-browser]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -235,8 +235,8 @@ jobs:
           test "$(jq -r "$REQUIRE_LANES" <<<"$RESULTS")" = true
 
   native:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'native') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -254,8 +254,8 @@ jobs:
         run: make test-native check-mermaid-freshness
 
   api-package:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'api-package') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -272,8 +272,8 @@ jobs:
         run: make test-api-package
 
   static-build:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'static-build') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -311,8 +311,8 @@ jobs:
           modules: "true"
 
   lint-golangci:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-golangci') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -383,8 +383,8 @@ jobs:
   # golangci analysis differ from the untagged sweep's, so both caches are
   # this lane's own kind. `static` requires this lane too.
   lint-tagged:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'lint-tagged') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -443,7 +443,6 @@ jobs:
           job-status: ${{ job.status }}
 
   lint-repository:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -507,8 +506,8 @@ jobs:
   # its own script directly and fails the lane on its own verdict, so both
   # gates keep their teeth.
   fuzz-checks:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'fuzz-checks') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -548,8 +547,8 @@ jobs:
   # merge_group events the command exits before comparing, so the required
   # aggregate never sees a skip.
   go-dependency-review:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'go-dependency-review') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -655,7 +654,7 @@ jobs:
           job-status: ${{ job.status }}
 
   static:
-    if: false
+    if: always()
     needs: [changes, static-build, lint-golangci, lint-tagged, lint-repository, fuzz-checks, go-dependency-review, api-package, native]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -672,9 +671,9 @@ jobs:
   # 4-core runner the two competed for the same cores under -race's slowdown.
   # `race-root`, the required check, passes only when both lanes do.
   race-root-parts:
-    if: false
     name: race-root / ${{ matrix.part }}
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'race-root-parts') }}
     strategy:
       fail-fast: false
       matrix:
@@ -738,7 +737,7 @@ jobs:
           job-status: ${{ job.status }}
 
   race-root:
-    if: false
+    if: always()
     needs: [changes, race-root-parts]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -760,9 +759,9 @@ jobs:
   # per main push. nonagent runs every other non-root module. `race-modules`,
   # the required check, passes only when every lane does.
   race-module-shards:
-    if: false
     name: race-modules / ${{ matrix.scope }}
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'race-module-shards') }}
     strategy:
       fail-fast: false
       matrix:
@@ -826,7 +825,7 @@ jobs:
           job-status: ${{ job.status }}
 
   race-modules:
-    if: false
+    if: always()
     needs: [changes, race-module-shards]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -842,9 +841,9 @@ jobs:
   # took 131s and 142s one after the other on a single runner; each part runs
   # on its own runner instead. `tests` below keeps the required check name.
   tests-parts:
-    if: false
     name: tests / ${{ matrix.scope }}
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'tests-parts') }}
     strategy:
       fail-fast: false
       matrix:
@@ -963,8 +962,8 @@ jobs:
   # skips this exact set so the timing ratchet measures the stable suite; this
   # lane runs it without a timing budget because its wall time tracks the runner.
   hub-integration:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'hub-integration') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -981,7 +980,7 @@ jobs:
         run: make test-hub-integration
 
   tests:
-    if: false
+    if: always()
     needs: [changes, tests-parts, hub-integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -998,8 +997,8 @@ jobs:
   # run is cancelled first; a cancelled run fails the aggregates, so it
   # cannot pass the required checks either way.
   fuzz:
-    if: false
     needs: [changes]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.changes.outputs.skip || '[]'), 'fuzz') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # go-cache-save deletes this kind's superseded entry before saving (#7025).
@@ -1041,7 +1040,7 @@ jobs:
   # a lane that saved nothing this run keeps its last entry; an entry another
   # main run deleted first is already gone, which is not a failure.
   cache-prune:
-    if: false
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [web, tests, static, race-root, race-modules, fuzz]
     runs-on: ubuntu-24.04
     permissions:
@@ -1087,7 +1086,7 @@ jobs:
   # failed group hear from it: groups stacked on a failing group keep their
   # queue place and are rebuilt and re-run automatically.
   merge-group-report:
-    if: false
+    if: always() && github.event_name == 'merge_group' && failure()
     needs: [web, tests, static, race-root, race-modules, fuzz]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -1193,10 +1192,7 @@ jobs:
   # program that judges with what it read of main's files. They leave the caches
   # alone.
   gate-shadow-judge:
-    if: ${{ inputs.base == 'judge' }}
-    strategy:
-      matrix:
-        copy: [1, 2, 3, 4, 5, 6]
+    if: ${{ github.event.pull_request.head.repo.fork != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: true
@@ -1219,25 +1215,15 @@ jobs:
           VERDICT: ${{ runner.temp }}/verdict.json
         run: |
           cd "$RUNNER_TEMP"
-          # Measuring only: when each request and git command began and ended.
-          mkdir timed
-          for tool in gh git; do
-            real=$(command -v "$tool")
-            printf '#!/bin/bash\ns=$(date +%%s.%%N); %s "$@"; c=$?; for a; do :; done; echo "$s $(date +%%s.%%N) %s ${a:0:70}" >> "%s/times"; exit $c\n' "$real" "$tool" "$RUNNER_TEMP" > "timed/$tool"
-            chmod +x "timed/$tool"
-          done
-          PATH="$RUNNER_TEMP/timed:$PATH"
-          date +'began %s.%N' > marks
-          trap 'date +"ended %s.%N" >> marks; cat marks times' EXIT
           api="repos/$GITHUB_REPOSITORY"
           gh api --jq '.workflow_runs[]
-            | select(.path == ".github/workflows/ci.yml" and .event == "workflow_dispatch" and .head_branch == "claude/quirky-brown-xlcgxs-gate-judge"
+            | select(.path == ".github/workflows/ci.yml" and .event == "push" and .head_branch == "main"
               and .repository.full_name == env.GITHUB_REPOSITORY and .head_repository.id == .repository.id)
-            | "\(.id) \(.head_sha)"' "$api/actions/workflows/ci.yml/runs?branch=claude/quirky-brown-xlcgxs-gate-judge&event=workflow_dispatch&per_page=20" > main-runs
+            | "\(.id) \(.head_sha)"' "$api/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20" > main-runs
           while read -r run commit; do
             artifact=$(gh api --jq '[.artifacts[] | select(.expired | not) | .id][0] // empty' "$api/actions/runs/$run/artifacts?name=gate-program")
             [ -n "$artifact" ] || continue
-            standing=$(gh api --jq .status "$api/compare/$commit...refs/heads/claude/quirky-brown-xlcgxs-gate-judge?per_page=1")
+            standing=$(gh api --jq .status "$api/compare/$commit...refs/heads/main?per_page=1")
             case "$standing" in
             ahead | identical) ;;
             behind | diverged) continue ;;
@@ -1246,7 +1232,6 @@ jobs:
             gh api "$api/actions/artifacts/$artifact/zip" > gate-program.zip
             unzip -q gate-program.zip -d gate-program
             chmod +x gate-program/evener-gate
-            date +"program %s.%N" >> marks
             gate-program/evener-gate judge --built-from "$commit" --facts gate-program/facts.json --verdict "$VERDICT" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "verdict=$(cat "$VERDICT")" >> "$GITHUB_OUTPUT"
             exit 0
@@ -1282,7 +1267,8 @@ jobs:
           echo "verdict=$(cat "$VERDICT")" >> "$GITHUB_OUTPUT"
 
   gate-shadow-record:
-    if: ${{ inputs.base == 'index' }}
+    if: ${{ !cancelled() && github.event.pull_request.head.repo.fork != true }}
+    needs: [web-unit, web-browser, native, api-package, static-build, lint-golangci, lint-tagged, lint-repository, fuzz-checks, go-dependency-review, race-root-parts, race-module-shards, tests-parts, hub-integration, fuzz, gate-shadow-judge]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: true
@@ -1313,6 +1299,7 @@ jobs:
           go run ./cmd/evener-gate/bin record --verdict "$RUNNER_TEMP/verdict.json" --index "$RUNNER_TEMP/index.json" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         continue-on-error: true
         with:
           name: gate-index
@@ -1322,7 +1309,7 @@ jobs:
           overwrite: true
 
   gate-program:
-    if: ${{ inputs.base == 'index' }}
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: true

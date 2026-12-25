@@ -13,7 +13,6 @@ import surfaceStyles from "../../../styles/surface.module.css";
 import { Button, Card, CopyButton, EmptyState, InlineNotice, PropertyList, Skeleton } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./clients.module.css";
-import { SignInsCard } from "./signIns";
 import { useConnectedEffect } from "./useConnectedEffect";
 
 const CLASS = {
@@ -27,8 +26,6 @@ const CLASS = {
   qr: requireClass(styles.qr, "clients.module.css", "qr"),
   soundOption: requireClass(styles.soundOption, "clients.module.css", "soundOption"),
 };
-
-const LINK_EXPIRY = new Intl.DateTimeFormat("en", { hour: "numeric", minute: "2-digit" });
 
 // A settings subsection heading: body size, since the pane title already
 // says Clients.
@@ -67,9 +64,7 @@ class QRChunkBoundary extends Component<{ children: ReactNode; fallback?: ReactN
   }
 }
 
-/** A link that signs in whoever opens it. One with an expiry works for a single
- * browser. */
-type HubLink = { authURL: string; origin: string; expiresAt?: number };
+type HubLink = { authURL: string; origin: string };
 
 type PairingState =
   | { kind: "loading" }
@@ -78,24 +73,22 @@ type PairingState =
   | { kind: "error"; link: HubLink | null };
 
 /**
- * Clients offers a sign-in link for another browser or device, the browser's
- * install action, pairing for the native app, and the signed-in browsers. The
- * link signs in whoever opens it, so it is requested only while this
+ * Clients offers the hub's key-bearing link for another browser or device,
+ * the browser's install action, and pairing for the native app. The link is
+ * the Hub's long-lived capability URL, so it is requested only while this
  * authenticated section is mounted and never stored or logged here.
  */
 export function ClientsSection() {
   const client = useClient();
   const [state, setState] = useState<PairingState>({ kind: "loading" });
   const [setup, setSetup] = useState<"sound" | "qr" | null>(null);
-  const [linkRequest, setLinkRequest] = useState(0);
-  const newLink = () => setLinkRequest((n) => n + 1);
 
   useConnectedEffect(
     async (isCancelled) => {
       const next = await loadPairingURL(client);
       if (!isCancelled()) setState(next);
     },
-    [client, linkRequest],
+    [client],
   );
 
   // Setup wins over the pending lookup: sound pairing does not need the
@@ -133,7 +126,6 @@ export function ClientsSection() {
         </Card>
         <InstallCard />
         <SoundPairing onSetup={() => setSetup("sound")} />
-        <SignInsCard />
       </div>
     );
   }
@@ -156,7 +148,6 @@ export function ClientsSection() {
             action={enterHubAddress}
           />
         }
-        onNewLink={newLink}
         onSoundSetup={() => setSetup("sound")}
       />
     );
@@ -177,7 +168,6 @@ export function ClientsSection() {
             Enter the Hub address to create a QR invitation, or reload to try again.
           </InlineNotice>
         }
-        onNewLink={newLink}
         onSoundSetup={() => setSetup("sound")}
       />
     );
@@ -191,15 +181,14 @@ export function ClientsSection() {
         onManualSetup={() => setSetup("qr")}
         onSoundSetup={() => setSetup("sound")}
       />
-      <SignInsCard />
     </div>
   );
 }
 
-/** The hub address and a sign-in link, with the one copy action that saves
- * both. The link is not tied to a device: pasting it into any browser signs that
- * browser in. */
-function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNewLink?: () => void }) {
+/** The hub address and its key-bearing link, with the one copy action that
+ * saves both. The link is per-hub, not per-device: pasting it into any
+ * browser signs that browser in. */
+function ThisHubCard({ authURL, origin }: { authURL: string; origin: string }) {
   const isPlaintextHTTP = authURL.toLowerCase().startsWith("http://");
   return (
     <Card>
@@ -216,7 +205,7 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
               rowProps: { "data-field": "hub-address" },
             },
             {
-              label: expiresAt === undefined ? "Link with key" : "Sign-in link",
+              label: "Link with key",
               value: authURL,
               mono: true,
               rowProps: { "data-field": "hub-link" },
@@ -226,11 +215,6 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
       </div>
       <div className={CLASS.controls}>
         <CopyButton text={authURL} label="Copy link" presentation="text" variant="primary" size="sm" />
-        {onNewLink !== undefined && (
-          <Button size="sm" variant="secondary" onClick={onNewLink}>
-            New link
-          </Button>
-        )}
       </div>
       <p className={CLASS.help} data-testid="clients-reuse-warning">
         {isPlaintextHTTP && (
@@ -238,9 +222,7 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
             On HTTP, anyone who can observe this network can read this link.{" "}
           </span>
         )}
-        {expiresAt === undefined
-          ? "Keep it private. Replacing the Hub auth token stops it working."
-          : `Keep it private. It signs in one browser and stops working at ${LINK_EXPIRY.format(expiresAt)}.`}
+        Keep it private. It works until the Hub auth token is rotated.
       </p>
     </Card>
   );
@@ -371,27 +353,24 @@ function SoundPairing({ onSetup }: { onSetup: () => void }) {
   );
 }
 
-/** Shown when the pairing RPC cannot mint an invitation: a single-use link
- * still signs in another browser on this machine, the install action
+/** Shown when the pairing RPC cannot mint an invitation: the browser's own
+ * link still signs in another browser on this machine, the install action
  * needs no hub data, and sound pairing reaches a phone the QR cannot. */
 function PairingFallback({
   link,
   notice,
-  onNewLink,
   onSoundSetup,
 }: {
   link: HubLink | null;
   notice: ReactNode;
-  onNewLink: () => void;
   onSoundSetup: () => void;
 }) {
   return (
     <div className={CLASS.root}>
-      {link !== null && <ThisHubCard {...link} onNewLink={onNewLink} />}
+      {link !== null && <ThisHubCard authURL={link.authURL} origin={link.origin} />}
       {notice}
       <InstallCard />
       <SoundPairing onSetup={onSoundSetup} />
-      <SignInsCard />
     </div>
   );
 }
@@ -399,10 +378,10 @@ function PairingFallback({
 async function loadPairingURL(client: AppwireClientLike): Promise<PairingState> {
   try {
     const response = await client.request("evener/mobile/pairing", { origin: window.location.origin });
-    if (response.authUrl === "") return { kind: "error", link: await createSignInLink(client) };
+    if (response.authUrl === "") return { kind: "error", link: await loadSameOriginLink() };
     return { kind: "ready", authURL: response.authUrl, origin: new URL(response.authUrl).origin };
   } catch (error) {
-    const link = await createSignInLink(client);
+    const link = await loadSameOriginLink();
     if (error instanceof WireError && error.evenerErrorInfo === "conflict") {
       return { kind: "unreachable", link };
     }
@@ -410,14 +389,17 @@ async function loadPairingURL(client: AppwireClientLike): Promise<PairingState> 
   }
 }
 
-/** A link that signs in one browser. It works from a browser on this machine
- * even when the pairing RPC calls the hub unreachable, because a phone resolves
- * a loopback address to itself. */
-async function createSignInLink(client: AppwireClientLike): Promise<HubLink | null> {
+/** The hub's own manifest carries the key-bearing sign-in link. It works from
+ * a browser on this machine even when the pairing RPC calls the hub
+ * unreachable, because a phone resolves a loopback address to itself. */
+async function loadSameOriginLink(): Promise<HubLink | null> {
   try {
-    const { path, expiresAt } = await client.request("evener/signIn/createLink", {});
-    const origin = window.location.origin;
-    return { authURL: new URL(path, origin).toString(), origin, expiresAt };
+    const response = await fetch("/manifest.webmanifest", { headers: { Accept: "application/manifest+json" } });
+    if (!response.ok) return null;
+    const manifest = (await response.json()) as { start_url?: unknown };
+    if (typeof manifest.start_url !== "string" || manifest.start_url === "/") return null;
+    const authURL = new URL(manifest.start_url, window.location.origin).toString();
+    return { authURL, origin: new URL(authURL).origin };
   } catch {
     return null;
   }

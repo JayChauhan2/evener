@@ -27,8 +27,8 @@ import {
   hasItemFailure,
   htmlDisplayID,
   isActiveItem,
-  isAgentSteer,
   isErrorEvent,
+  isParentSteer,
   isQuietYield,
   joinedReasoningParagraphs,
   steeringNotificationFragments,
@@ -162,7 +162,7 @@ const isRoutineDaemonNotificationSteer = weakMemo((item: ItemModel) => {
     item.type !== "steering" ||
     item.source === "user" ||
     item.steeringKind === "human-note" ||
-    isAgentSteer(item.source)
+    isParentSteer(item.source)
   ) {
     return false;
   }

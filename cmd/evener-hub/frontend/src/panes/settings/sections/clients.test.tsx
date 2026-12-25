@@ -38,7 +38,12 @@ beforeEach(() => {
   client = new FakeClient("ready");
   connectionStore.getState().connect(client);
   resetInstallOfferForTests();
-  client.on("evener/signIn/list", () => ({ signIns: [] }));
+  // The section reads the hub manifest only when the pairing RPC cannot
+  // mint a link; a 404 keeps every other case on the pairing path.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: false, json: async () => ({}) })),
+  );
 });
 
 afterEach(() => {
@@ -120,9 +125,7 @@ test("renders HTTP observation and reusable-capability warnings for a mixed-case
   expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
   expect(screen.getByTestId("clients-http-warning")).toBeTruthy();
   expect(screen.getByTestId("clients-reuse-warning")).toBeTruthy();
-  expect(client.calls.filter(({ method }) => method !== "evener/signIn/list")).toEqual([
-    { method: "evener/mobile/pairing", params: { origin: window.location.origin } },
-  ]);
+  expect(client.calls).toEqual([{ method: "evener/mobile/pairing", params: { origin: window.location.origin } }]);
 });
 
 test("renders the reusable-capability warning for HTTPS without the HTTP observation warning", async () => {
@@ -262,29 +265,32 @@ test("keeps the install action when the hub has no reachable pairing address", a
 
 test("shows the install action while the pairing request is still pending", () => {
   client.on("evener/mobile/pairing", () => new Promise<never>(() => {}));
-  client.on("evener/signIn/list", () => new Promise<never>(() => {}));
 
   renderClientsSection();
 
   expect(screen.getByTestId("clients-install-steps")).toBeTruthy();
 });
 
-test("offers single-use sign-in links on a hub the phone cannot reach", async () => {
+test("shows the hub's own sign-in link on a hub the phone cannot reach", async () => {
   client.on("evener/mobile/pairing", () => {
     throw new WireError("mobile pairing requires a reachable non-loopback Hub origin", -32013, {
       evenerErrorInfo: "conflict",
     });
   });
-  let links = 0;
-  client.on("evener/signIn/createLink", () => ({ path: `/auth/code/${++links}`, expiresAt: Date.now() }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ start_url: "/auth/tok-123?next=%2F" }),
+    })),
+  );
 
   renderClientsSection();
 
   await waitFor(() => expect(emptyStateReasons(document.body)).toEqual(["needs-configuration"]));
-  expect(screen.getByText(`${window.location.origin}/auth/code/1`)).toBeTruthy();
+  const expected = new URL("/auth/tok-123?next=%2F", window.location.origin).toString();
+  expect(screen.getByText(expected)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "New link" }));
-  expect(await screen.findByText(`${window.location.origin}/auth/code/2`)).toBeTruthy();
 });
 
 test("tells an already-installed app that it is installed", async () => {

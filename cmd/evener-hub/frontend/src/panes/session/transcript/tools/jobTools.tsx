@@ -10,7 +10,6 @@ import {
   delegateSendTarget,
   delegateSendWaitIgnoredReason,
   isDelegateSendResult,
-  isValidTranscriptRef,
   jobListSummary,
   jobStatusSummary,
   jobStopSummary,
@@ -133,8 +132,6 @@ registerToolRenderer({
 
 // The target transcript ref enables the row's open-in-pane action.
 function delegateSendTranscriptRef(item: ItemModel): string | undefined {
-  const target = delegateSendTarget(item);
-  if (isValidTranscriptRef(target)) return target;
   if (!isDelegateSendResult(item.raw)) return undefined;
   const ref = item.raw.transcript_ref;
   return ref !== undefined && ref.trim() !== "" ? ref : undefined;
