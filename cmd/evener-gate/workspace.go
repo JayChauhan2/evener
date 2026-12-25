@@ -22,9 +22,10 @@ import (
 type workspace struct {
 	cilanes.Modules
 	packages map[string]*goPackage
-	// wholeTreeTesters are packages whose tests read the whole repository:
-	// they list its tracked files, or walk from its root. No name says which
-	// files they read, so every change reaches them.
+	// wholeTreeTesters are packages whose tests may read the whole repository:
+	// they list its tracked files, walk from its root, or run the go command
+	// on packages their source does not spell out. No name says which files
+	// they read, so every change reaches them.
 	wholeTreeTesters map[string]bool
 	// goNamedByTypeScript are the ends of the paths of the Go files that
 	// TypeScript-tree code names, such as tests that read Go source to pin its
@@ -44,6 +45,9 @@ type workspace struct {
 	// builders index the packages by what their build names, and testers by
 	// what only their tests name.
 	builders, testers dependents
+	// testRunners index the packages by those that tests of theirs name which
+	// run the tests of packages.
+	testRunners dependents
 	// lanesOf holds the answers lanesWhere has worked out.
 	lanesOf map[string][]bool
 }
@@ -157,6 +161,9 @@ func (ws *workspace) readNamedByTypeScript(t *tree) error {
 type goPackage struct {
 	dir         string
 	build, test dependencies
+	// testsRun are the packages named in those test files that run the tests of
+	// packages.
+	testsRun dependencies
 }
 
 // embedPattern is a //go:embed pattern in the package in dir, or in its tests alone.
@@ -231,6 +238,7 @@ func loadWorkspace(t *tree) (*workspace, error) {
 		linked:            map[string]bool{},
 		builders:          dependents{map[string][]string{}, map[string][]string{}},
 		testers:           dependents{map[string][]string{}, map[string][]string{}},
+		testRunners:       dependents{map[string][]string{}, map[string][]string{}},
 		lanesOf:           map[string][]bool{},
 	}
 	if err := ws.readLinks(t); err != nil {
@@ -280,8 +288,11 @@ func loadWorkspace(t *tree) (*workspace, error) {
 		deps := &pkg.build
 		if strings.HasSuffix(file, "_test.go") {
 			deps = &pkg.test
-			if readsWholeTree(pkg.dir, facts) {
+			if readsWholeTree(pkg.dir, facts) || ws.runsUnknownPackage(t, pkg.dir, facts) {
 				ws.wholeTreeTesters[pkg.dir] = true
+			}
+			if facts.RunsTests {
+				pkg.testsRun.add(sourceFacts{Names: facts.Names}, pkg.dir, ws.ModuleOf(pkg.dir), modulePaths)
 			}
 		}
 		deps.add(facts, pkg.dir, ws.ModuleOf(pkg.dir), modulePaths)
@@ -292,6 +303,7 @@ func loadWorkspace(t *tree) (*workspace, error) {
 	for _, dir := range slices.Sorted(maps.Keys(ws.packages)) {
 		ws.builders.add(dir, ws.packages[dir].build)
 		ws.testers.add(dir, ws.packages[dir].test)
+		ws.testRunners.add(dir, ws.packages[dir].testsRun)
 	}
 	return ws, nil
 }
@@ -408,6 +420,10 @@ func readGo(data []byte) (sourceFacts, error) {
 			facts.Imports = append(facts.Imports, imp)
 		}
 	}
+	var goPrograms map[string]bool
+	if bytes.Contains(data, []byte("LookPath(")) {
+		goPrograms = goProgramsIn(f)
+	}
 	joined := map[*ast.BasicLit]bool{}
 	// No lane runs a benchmark, so what one walks is read by none.
 	var benchmarkEnd token.Pos
@@ -419,9 +435,20 @@ func readGo(data []byte) (sourceFacts, error) {
 			if strings.HasPrefix(n.Name.Name, "Benchmark") {
 				benchmarkEnd = n.End()
 			}
+		case *ast.CompositeLit:
+			facts.runsGo(n.Elts, false, false, goPrograms)
 		case *ast.CallExpr:
-			if sel, ok := n.Fun.(*ast.SelectorExpr); ok {
+			sel, ok := n.Fun.(*ast.SelectorExpr)
+			facts.runsGo(n.Args, ok && strings.HasPrefix(sel.Sel.Name, "Command"), n.Ellipsis.IsValid(), goPrograms)
+			if ok {
 				switch sel.Sel.Name {
+				case "Load":
+					// golang.org/x/tools/go/packages.Load runs go list on the
+					// patterns after its first argument.
+					if from, ok := sel.X.(*ast.Ident); ok && from.Name == "packages" && len(n.Args) > 0 {
+						facts.RunsTests = true
+						facts.runsGoOn(n.Args[1:], n.Ellipsis.IsValid(), false)
+					}
 				case "Join":
 					for _, run := range cilanes.JoinedLiteralRuns(n.Args, joined) {
 						name(run)
@@ -459,6 +486,148 @@ func readGo(data []byte) (sourceFacts, error) {
 	return facts, nil
 }
 
+// goReads are the subcommands of go that take packages, and whether they read
+// the packages' test files too.
+var goReads = map[string]bool{"build": false, "install": false, "run": false, "list": true, "test": true, "vet": true}
+
+// goReadsNone are the subcommands that take no package.
+var goReadsNone = []string{"env", "help", "tool", "version"}
+
+// goValues are the flags whose value is the next argument. The value of one
+// that is not here looks like a package that is not there.
+var goValues = []string{
+	"-bench", "-benchtime", "-count", "-covermode", "-coverprofile", "-exec", "-f", "-gcflags", "-ldflags",
+	"-o", "-overlay", "-p", "-parallel", "-run", "-skip", "-tags", "-timeout",
+}
+
+// runsGo reads what a call's arguments, or a list of strings, run with the go
+// command. Only where they are a command, or spread is the last of them, can
+// "go" stand before anything else.
+func (facts *sourceFacts) runsGo(args []ast.Expr, isCommand, spread bool, goPrograms map[string]bool) {
+	for i, arg := range args {
+		if i+1 == len(args) || !isGoProgram(arg, goPrograms) {
+			continue
+		}
+		subcommand, _ := literalPath(args[i+1])
+		readsTests, takesPackages := goReads[subcommand]
+		switch {
+		case takesPackages:
+			facts.RunsTests = facts.RunsTests || readsTests
+			facts.runsGoOn(args[i+2:], spread, subcommand == "run")
+		case (isCommand || spread) && !slices.Contains(goReadsNone, subcommand):
+			facts.RunsAnyPackage = true
+		}
+	}
+}
+
+// runsGoOn reads the packages among a subcommand's arguments. After the first
+// one come a program's own if it runs that. When the last argument is spread,
+// what it holds is unknown.
+func (facts *sourceFacts) runsGoOn(args []ast.Expr, spread, runsProgram bool) {
+	facts.RunsAnyPackage = facts.RunsAnyPackage || spread
+	for i := 0; i < len(args); i++ {
+		if flag, ok := leftmostString(args[i]); ok && strings.HasPrefix(flag, "-") {
+			switch name, _, _ := strings.Cut(flag, "="); {
+			case name == "-C" || name == "-coverpkg":
+				facts.RunsAnyPackage = true
+			case slices.Contains(goValues, flag):
+				i++
+			}
+			continue
+		}
+		name, ok := literalPath(args[i])
+		if !ok || strings.Contains(name, "...") || slices.Contains([]string{"all", "cmd", "std"}, name) {
+			facts.RunsAnyPackage = true
+		} else {
+			facts.RunsGoOn = append(facts.RunsGoOn, name)
+		}
+		if runsProgram {
+			return
+		}
+	}
+}
+
+// isGoProgram reports whether an expression names the go command: a string or a
+// Join that ends in it, or one of the variables that hold where it was found.
+func isGoProgram(e ast.Expr, goPrograms map[string]bool) bool {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return goPrograms[e.Name]
+	case *ast.CallExpr:
+		if isJoin(e) && len(e.Args) > 0 {
+			return isGoProgram(e.Args[len(e.Args)-1], nil)
+		}
+	}
+	program, ok := literalPath(e)
+	return ok && path.Base(program) == "go"
+}
+
+// goProgramsIn are the variables a file assigns from LookPath("go").
+func goProgramsIn(f *ast.File) map[string]bool {
+	found := map[string]bool{}
+	assigned := func(to, from ast.Expr) {
+		call, isCall := from.(*ast.CallExpr)
+		name, isName := to.(*ast.Ident)
+		if !isCall || !isName || len(call.Args) != 1 {
+			return
+		}
+		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "LookPath" && isGoProgram(call.Args[0], nil) {
+			found[name.Name] = true
+		}
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			assigned(n.Lhs[0], n.Rhs[0])
+		case *ast.ValueSpec:
+			if len(n.Values) > 0 {
+				assigned(n.Names[0], n.Values[0])
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func isJoin(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && sel.Sel.Name == "Join"
+}
+
+// literalPath is a string literal, or the path a Join of string literals makes.
+func literalPath(e ast.Expr) (string, bool) {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		s, err := strconv.Unquote(e.Value)
+		return s, e.Kind == token.STRING && err == nil
+	case *ast.CallExpr:
+		if !isJoin(e) {
+			return "", false
+		}
+		var parts []string
+		for _, arg := range e.Args {
+			part, ok := literalPath(arg)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, part)
+		}
+		return path.Join(parts...), true
+	}
+	return "", false
+}
+
+// leftmostString is the string literal an expression's value begins with.
+func leftmostString(e ast.Expr) (string, bool) {
+	for {
+		sum, ok := e.(*ast.BinaryExpr)
+		if !ok {
+			return literalPath(e)
+		}
+		e = sum.X
+	}
+}
+
 // globDir is the directory a glob pattern searches, or name itself when it is
 // not a pattern in a named directory.
 func globDir(name string) string {
@@ -483,6 +652,16 @@ func globDir(name string) string {
 // walks it from a helper in another is not seen.
 func readsWholeTree(dir string, facts sourceFacts) bool {
 	return (facts.Walks || facts.ListsFiles) && namesRoot(dir, facts)
+}
+
+// runsUnknownPackage reports whether a file may run the go command on a package
+// its source does not tell: one it computes, or one that is not in the tree by
+// that name, so that the command must run in some other directory. The name "."
+// means the file's own package.
+func (ws *workspace) runsUnknownPackage(t *tree, dir string, facts sourceFacts) bool {
+	return facts.RunsAnyPackage || slices.ContainsFunc(facts.RunsGoOn, func(name string) bool {
+		return path.Clean(name) != "." && !slices.ContainsFunc(pathCandidates(name, dir, ws.ModuleOf(dir)), t.has)
+	})
 }
 
 // namesRoot reports whether a file can name the repository root: it is in
@@ -530,8 +709,8 @@ func pathCandidates(s, pkgDir, moduleDir string) []string {
 // whose tests it reaches. buildSeeds are packages whose build changed; a
 // changed build reaches every package that depends on it, through imports and
 // named paths. testSeeds are packages whose tests alone changed. A package's
-// tests are reached when its build is, when they change, or when they depend
-// on a reached package's build.
+// tests are reached when its build is, when they change, when they depend on a
+// reached package's build, or when they run a reached package's tests.
 func (ws *workspace) affected(buildSeeds, testSeeds []string) (built, tested map[string]bool) {
 	built = map[string]bool{}
 	for queue := slices.Clone(buildSeeds); len(queue) > 0; queue = queue[1:] {
@@ -547,6 +726,14 @@ func (ws *workspace) affected(buildSeeds, testSeeds []string) (built, tested map
 	for dir := range built {
 		for _, tester := range ws.testers.ofPackage(dir) {
 			tested[tester] = true
+		}
+	}
+	for queue := slices.Collect(maps.Keys(tested)); len(queue) > 0; queue = queue[1:] {
+		for _, runner := range ws.testRunners.ofPackage(queue[0]) {
+			if !tested[runner] {
+				tested[runner] = true
+				queue = append(queue, runner)
+			}
 		}
 	}
 	return built, tested

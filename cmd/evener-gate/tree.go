@@ -36,6 +36,15 @@ func newTree(id string, files map[string]treeFile, readBlobs func([]string, func
 	return &tree{id: id, files: files, paths: slices.Sorted(maps.Keys(files)), readBlobs: readBlobs}
 }
 
+// has reports whether the tree has a file or a directory of that name.
+func (t *tree) has(name string) bool {
+	if _, ok := t.files[name]; ok {
+		return true
+	}
+	i, _ := slices.BinarySearch(t.paths, name+"/")
+	return i < len(t.paths) && strings.HasPrefix(t.paths[i], name+"/")
+}
+
 // readGitTree lists the tree of rev, a commit or a tree, in repo.
 func readGitTree(repo, rev string) (*tree, error) {
 	id, err := git(repo, "rev-parse", "--verify", "--end-of-options", rev+"^{tree}")
@@ -142,6 +151,11 @@ type sourceFacts struct {
 	// ListsFiles and AsksTopLevel report strings that ask git for the
 	// tracked files and for the root of the checkout.
 	ListsFiles, AsksTopLevel bool
+	// RunsGoOn are the packages a go command is run on, RunsAnyPackage reports
+	// one on packages the source does not spell out, and RunsTests one that
+	// reads the packages' tests.
+	RunsGoOn                  []string
+	RunsAnyPackage, RunsTests bool
 }
 
 // A sourceReader reads the facts of one kind of source file.

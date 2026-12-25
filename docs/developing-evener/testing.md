@@ -1262,6 +1262,11 @@ change there runs every test lane, although none of the tests reads it. The pull
 request plan leaves the binary out. A lane that it skips wrongly still runs in
 the merge group, but nothing would run one that the gate reuses wrongly.
 `lint-repository` and `go-dependency-review` read everything.
+A test file that runs `go test`, `go vet` or `go list` reads the tests of every
+package it names, and whatever those need. One that runs the go command where the
+source does not tell on what reads everything: on a variable, `args...` or
+`./...`, on a path that is not there from the repository's, the module's or the
+package's own directory, or after `-C`. So spell the package out.
 A file that a `//go:embed` pattern takes in is read by every lane that builds
 the embedding package and by the Go source lanes, whatever kind of file it is. A
 symbolic link, what it leads to, a submodule, C or assembly source beside Go
@@ -1356,6 +1361,7 @@ pass expires and why the shadow comes first.
 | TypeScript reads a Go file or a document by a path it joins from parts | `TestGoFileATypeScriptTestReadsRunsTheTypeScriptLanes`, `TestFileInAReadTreeRunsOnlyTheLanesThatNameIt` |
 | A file that is not Go source steers Git or the go command | `TestFilesThatSteerGitOrTheGoCommandRunEveryLaneFromAnyDirectory`, `TestSourceInOtherLanguagesRunsEveryLaneOnlyBesideGoSource` |
 | The program that runs a lane's tests changes | `TestGateBinaryDependencyRunsTheLanesItRuns`, `TestDevBinaryDependencyRunsWebBrowser` |
+| A test runs another package's tests, or runs the go command on a package it computes | `TestATestThatRunsAnotherPackagesTestsReadsWhatTheyRead`, `TestATestThatRunsGoOnPackagesItDoesNotSpellOutIsReachedByEveryChange` |
 | A lane runs tests of another lane's package | `TestTheSandboxPackageRunsTheRootTestLane` |
 | A symbolic link, a submodule or a file's mode | `TestEveryLaneReadsWhatALinkLeadsTo`, `TestEveryLaneReadsASubmodulesCommit`, `TestAChangedModeCountsAgainstAResult` |
 | A run of a fork, of another workflow or of a pull request claims a pass | `TestOnlyTheRepositorysOwnRunsProve`, `TestOnlyMainsOwnRunLeavesAnIndex` |

@@ -660,6 +660,88 @@ var hostile = []string{"..", "../..", "a/b"}
 	}
 }
 
+// A test that runs another package's tests reads their source and builds what
+// they import, which the package's own build does not.
+func TestATestThatRunsAnotherPackagesTestsReadsWhatTheyRead(t *testing.T) {
+	const (
+		helper = `package hub
+
+import (
+	"os/exec"
+	"path/filepath"
+)
+
+var out = filepath.Join("bin", "daemon.test")
+var _ = `
+		doctor = "cmd/evener-doctor/doctor.go"
+		cli    = "cmd/evener/cli_test.go"
+	)
+	for name, tc := range map[string]struct {
+		call  string
+		reads bool
+	}{
+		"compiles them":     {`exec.Command("go", "test", "-c", "-o", out, "./cmd/evener")`, true},
+		"from its own path": {`exec.Command("go", "vet", filepath.Join("..", "evener"))`, true},
+		"in a list":         {`[]string{"go", "test", "-count=1", "./cmd/evener"}`, true},
+		"builds it alone":   {`exec.Command("go", "build", "-o", out, "./cmd/evener")`, false},
+	} {
+		extra := map[string]string{
+			"cmd/evener-hub/daemon_test.go": helper + tc.call + "\n",
+			cli:                             "package main\n\nimport _ \"fixture.test/repo/cmd/evener-doctor\"\n",
+		}
+		for _, changed := range []string{cli, doctor} {
+			for _, lane := range []string{"hub-integration", "race-root-parts/hub-1"} {
+				if got := reachWith(t, extra, changed).runs(lane); got != tc.reads {
+					t.Errorf("%s: a change to %s runs %s: %v", name, changed, lane, got)
+				}
+			}
+		}
+	}
+}
+
+// What the go command reads is known only where the source spells its packages
+// out. A test that runs it on any other reads everything.
+func TestATestThatRunsGoOnPackagesItDoesNotSpellOutIsReachedByEveryChange(t *testing.T) {
+	for call, known := range map[string]bool{
+		`exec.Command("go", "test", "-c", "-o", out, ".")`:                                true,
+		`exec.Command("go", "build", "-race="+out, filepath.Join("..", "cmd", "evener"))`: true,
+		`exec.Command("go", "run", "./cmd/evener", "--json", out)`:                        true,
+		`exec.Command("go", "env", out)`:                                                  true,
+		`exec.Command("go", "tool", "test2json", out)`:                                    true,
+		`exec.Command(filepath.Join(out, "bin", "go"), "vet", "./cmd/evener/main.go")`:    true,
+		`exec.Command(found, "test", ".")`:                                                true,
+		`exec.Command(out, "test", out)`:                                                  true,
+		`say("go", nil)`:                                                                  true,
+		`say("go", "rust", out)`:                                                          true,
+		`exec.Command("go", "build", "-o", out, source)`:                                  false,
+		`exec.Command("go", "build", "-unknown", out, "./cmd/evener")`:                    false,
+		`exec.Command("go", "build", "./evener")`:                                         false,
+		`exec.Command("go", "test", "./cmd/evener/...")`:                                  false,
+		`exec.Command("go", "vet", "all")`:                                                false,
+		`exec.Command("go", "test", "-coverpkg", "./cmd/evener", ".")`:                    false,
+		`exec.Command("go", "test", "-coverpkg=./cmd/evener", ".")`:                       false,
+		`exec.Command("go", "test", "-C", "cmd", "./cmd/evener")`:                         false,
+		`exec.Command("go", "-C", "cmd", "test", "./cmd/evener")`:                         false,
+		`exec.Command("go", "generate", "./cmd/evener")`:                                  false,
+		`exec.CommandContext(nil, "go", args...)`:                                         false,
+		`run("go", args...)`:                                                              false,
+		`exec.Command(filepath.Join(out, "bin", "go"), "test", source)`:                   false,
+		`exec.Command(found, args...)`:                                                    false,
+		`[]string{found, "test", "./..."}`:                                                false,
+		`[]string{"go", "list", source}`:                                                  false,
+		`exec.Command("go", "test", "-run", args...)`:                                     false,
+		`packages.Load(nil, ".")`:                                                         true,
+		`packages.Load(nil, args...)`:                                                     false,
+		`packages.Load(nil, "./...")`:                                                     false,
+	} {
+		test := "package audit\n\nvar found, _ = exec.LookPath(\"go\")\n\nfunc test(out, source string, args []string) { _ = " + call + " }\n"
+		p := reachWith(t, map[string]string{"llm/audit/audit_test.go": test}, "cmd/evener-hub/frontend/src/other.ts")
+		if got := p.runs("race-module-shards/nonagent"); got == known {
+			t.Errorf("%s: a change to another file reaches the test: %v", call, got)
+		}
+	}
+}
+
 // Production code that lists a repository's files lists the user's
 // repository, not this one, so it reads nothing of a change here.
 func TestProductionListingTrackedFilesIsNotAWholeRepositoryRead(t *testing.T) {
