@@ -22,9 +22,10 @@ import (
 type workspace struct {
 	Modules
 	packages map[string]*goPackage
-	// wholeTreeTesters are packages whose tests read the whole repository:
-	// they list its tracked files, or walk from its root. No name says which
-	// files they read, so every change reaches them.
+	// wholeTreeTesters are packages whose tests may read the whole repository:
+	// they list its tracked files, walk from its root, or run the go command on
+	// packages their source does not show. No name says which files they read,
+	// so every change reaches them.
 	wholeTreeTesters map[string]bool
 	// goReadByTypeScript are the Go files TypeScript-tree code names, such
 	// as tests that read Go source to pin its constants.
@@ -79,6 +80,9 @@ type goPackage struct {
 	dir   string
 	build dependencies
 	test  dependencies
+	// runsTestsOf are the packages whose own tests this package's tests run:
+	// their test files, and what those depend on, are part of its tests.
+	runsTestsOf map[string]bool
 }
 
 // dependencies are the package directories a set of Go files imports and
@@ -116,6 +120,10 @@ type parsedFile struct {
 	embeds  []string
 	// walks reports a call that walks a directory tree.
 	walks bool
+	// goCommands are a test file's calls of the go command, and setsDir reports
+	// that it runs some command in a directory of its choice.
+	goCommands []goCommand
+	setsDir    bool
 }
 
 // loadWorkspace reads go.work, the go.mod of each module it uses, and every
@@ -160,7 +168,11 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 
 	var files []parsedFile
 	fset := token.NewFileSet()
+	places := map[string]bool{} // tracked files and the directories that hold them
 	for _, file := range tracked {
+		for p := file; !places[p]; p = path.Dir(p) {
+			places[p] = true
+		}
 		if _, ok := ws.PackageSource(file); !ok {
 			continue
 		}
@@ -170,7 +182,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		}
 		files = append(files, parsed)
 		if ws.packages[parsed.dir] == nil {
-			ws.packages[parsed.dir] = &goPackage{dir: parsed.dir}
+			ws.packages[parsed.dir] = &goPackage{dir: parsed.dir, runsTestsOf: map[string]bool{}}
 		}
 	}
 
@@ -187,6 +199,7 @@ func loadWorkspace(root string, tracked []string) (*workspace, error) {
 		if readsWholeTree(file) {
 			ws.wholeTreeTesters[file.dir] = true
 		}
+		ws.addGoCommands(file, importDirs, places)
 		deps := &ws.packages[file.dir].build
 		if file.test {
 			deps = &ws.packages[file.dir].test
@@ -270,6 +283,9 @@ func parseGoFile(fset *token.FileSet, root, file string) (parsedFile, error) {
 		if imp, err := strconv.Unquote(spec.Path.Value); err == nil {
 			parsed.imports = append(parsed.imports, imp)
 		}
+	}
+	if parsed.test {
+		parsed.goCommands, parsed.setsDir = goCommands(f)
 	}
 	joined := map[*ast.BasicLit]bool{}
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -407,8 +423,9 @@ func pathCandidates(s, pkgDir, moduleDir string) []string {
 // changed path that reaches it. buildSeeds are packages whose build changed;
 // a changed build reaches every package that depends on it, through imports
 // and named paths. testSeeds are packages whose tests alone changed. A
-// package's tests are reached when its build is, when they change, or when
-// they depend on a reached package's build.
+// package's tests are reached when its build is, when they change, when they
+// depend on a reached package's build, or when they run the tests of a package
+// whose tests are reached.
 func (ws *workspace) affected(buildSeeds, testSeeds map[string]string) map[string]string {
 	builders := map[string][]string{}
 	var treeBuilders []*goPackage
@@ -453,6 +470,21 @@ func (ws *workspace) affected(buildSeeds, testSeeds map[string]string) map[strin
 			if pkg.test.paths[dir] || pkg.test.coversTree(dir) {
 				tested[pkg.dir] = built[dir]
 				break
+			}
+		}
+	}
+	dirs := slices.Sorted(maps.Keys(ws.packages))
+	for grew := true; grew; {
+		grew = false
+		for _, dir := range dirs {
+			if _, ok := tested[dir]; ok {
+				continue
+			}
+			for _, ran := range slices.Sorted(maps.Keys(ws.packages[dir].runsTestsOf)) {
+				if why, ok := tested[ran]; ok {
+					tested[dir], grew = why, true
+					break
+				}
 			}
 		}
 	}

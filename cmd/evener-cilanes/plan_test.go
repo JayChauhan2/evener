@@ -602,6 +602,141 @@ var hostile = []string{"..", "../..", "a/b"}
 	}
 }
 
+// hubRunsCommandTests is a hub test that compiles cmd/evener's test binary and
+// runs it, so that command's _test.go files are part of the hub's tests.
+const hubRunsCommandTests = `package hub
+
+import "os/exec"
+
+var out = "helper.test"
+var _ = exec.Command("go", "test", "-c", "-o", out, "./cmd/evener")
+`
+
+// A test that runs another package's tests depends on that package's test
+// files and on what they import, which no build of the package shows.
+func TestTestFilesAnotherPackagesTestRunsReachItsLanes(t *testing.T) {
+	extra := map[string]string{
+		"cmd/evener-hub/helper_test.go":  hubRunsCommandTests,
+		"cmd/evener/main_test.go":        "package main\n\nimport \"fixture.test/repo/cmd/evener/internal/fake\"\n\nvar _ = fake.Name\n",
+		"cmd/evener/internal/fake/x.go":  "package fake\n\nconst Name = \"f\"\n",
+		"cmd/evener-doctor/note_test.go": "package doctor\n",
+	}
+	hub := []string{
+		"race-root-parts/hub-1", "race-root-parts/hub-2", "race-root-parts/hub-3", "race-root-parts/hub-4",
+		"tests-parts/root-hub-1", "tests-parts/root-hub-2", "hub-integration",
+	}
+	for _, changed := range []string{"cmd/evener/main_test.go", "cmd/evener/internal/fake/x.go"} {
+		p := planFixtureWith(t, extra, changed)
+		for _, id := range hub {
+			if !p.runs(id) {
+				t.Errorf("a change to %s skips %s", changed, id)
+			}
+		}
+	}
+	p := planFixtureWith(t, extra, "cmd/evener-doctor/note_test.go")
+	for _, id := range hub {
+		if p.runs(id) {
+			t.Errorf("a change no hub test reads runs %s", id)
+		}
+	}
+}
+
+// goCommandTest is a test file of llm/audit that holds one expression.
+func goCommandTest(expr string) map[string]string {
+	return map[string]string{"llm/audit/audit_test.go": "package audit\n\nimport (\n\t\"os/exec\"\n\t\"path/filepath\"\n)\n\n" +
+		"var goBin, _ = exec.LookPath(\"go\")\n\nvar _ = " + expr + "\n"}
+}
+
+// When a test runs the go command and its source does not show on which
+// packages, it may read any of them, so every change reaches it.
+func TestTestRunningUnknownPackagesIsReachedByEveryChange(t *testing.T) {
+	for _, expr := range []string{
+		`exec.Command("go", args...)`,
+		`exec.CommandContext(ctx, "go", append(args, "./cmd/evener")...)`,
+		`exec.Command("go")`,
+		`exec.Command("go", word, "./cmd/evener")`,
+		`exec.Command("go", "test", word)`,
+		`exec.Command("go", "test", "./cmd/"+word)`,
+		`exec.Command("go", "test", "-race", word)`,
+		`exec.Command("go", "test", "-run", args...)`,
+		`exec.Command("go", "test", "./...")`,
+		`exec.Command("go", "vet", "all")`,
+		`exec.Command("go", "-C", dir, "test", "./cmd/evener")`,
+		`exec.Command("go", "test", "-C=cmd/evener", ".")`,
+		`exec.Command("go", "test", "-coverpkg", word, "./cmd/evener")`,
+		`exec.Command("go", "test", "--coverpkg="+word, "./cmd/evener")`,
+		`exec.Command("go", "generate", "./cmd/evener")`,
+		// Names nothing from the root, the module or the package, so it runs
+		// in some other directory.
+		`exec.Command("go", "test", "./evener")`,
+		`exec.Command("go", "test", filepath.Join(dir, "evener"))`,
+		`exec.Command(goBin, "test", word)`,
+		`exec.Command(filepath.Join(dir, "bin", "go"), "test", word)`,
+		`wrap([]string{goBin, "test", "./..."}, dir)`,
+		`run(dir, "go", args...)`,
+		`run(dir, "go", "test", word)`,
+		`packages.Load(config, "./...")`,
+		`packages.Load(config, args...)`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			p := planFixtureWith(t, goCommandTest(expr), "cmd/evener-hub/frontend/src/other.ts")
+			if !p.runs("race-module-shards/nonagent") {
+				t.Error("a change skips the lane of a test that may read it")
+			}
+		})
+	}
+}
+
+// A test whose go command names its packages, or reads none, depends on those
+// alone; and "go" is also a word.
+func TestTestRunningKnownPackagesIsNotReachedByEveryChange(t *testing.T) {
+	for _, expr := range []string{
+		`exec.Command("go", "test", "-c", "-o", word, "-race="+flag, "./cmd/evener")`,
+		`exec.Command("go", "test", "-run", word, "-count=1", ".")`,
+		`exec.Command("go", "test")`,
+		`exec.Command("go", "test", "./cmd/evener", "-args", word)`,
+		`exec.Command("go", "build", "-ldflags", "-X a="+word, "-o", word, "fixture.test/repo/cmd/evener")`,
+		`exec.Command("go", "run", "./cmd/evener", word)`,
+		`exec.Command("go", "build", filepath.Join("cmd", "evener", "main.go"))`,
+		`exec.Command("go", "env", word)`,
+		`exec.Command(goBin, "version")`,
+		`exec.Command(name, "test", word)`,
+		`run(ctx, "go", nil)`,
+		`run([]string{word, "go"})`,
+		`run([]string{"go", "rust"})`,
+		`packages.Load(config, "fixture.test/repo/cmd/evener")`,
+		`filepath.Join(dir, "go", "test", word)`,
+	} {
+		t.Run(expr, func(t *testing.T) {
+			p := planFixtureWith(t, goCommandTest(expr), "cmd/evener-hub/frontend/src/other.ts")
+			if p.runs("race-module-shards/nonagent") {
+				t.Error("a change runs the lane of a test that reads nothing of it")
+			}
+		})
+	}
+}
+
+// A command that tests "." tests its own package, or, in a file that chooses a
+// command's directory, a package that the file names; one that tests a file tests
+// that file's package.
+func TestTestRunInAnotherPackagesDirectoryReachesThatPackagesTests(t *testing.T) {
+	for name, body := range map[string]string{
+		"by file":        "exec.Command(\"go\", \"test\", \"../../cmd/evener/main_test.go\")\n",
+		"assigned":       "cmd := exec.Command(\"go\", \"test\", \".\")\n\tcmd.Dir = filepath.Join(root, \"cmd\", \"evener\")\n",
+		"in the command": "cmd := exec.Cmd{Args: []string{\"go\", \"test\", \".\"}, Dir: filepath.Join(root, \"cmd\", \"evener\")}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			extra := map[string]string{
+				"cmd/evener/main_test.go": "package main\n",
+				"llm/audit/audit_test.go": "package audit\n\nfunc run(root string) {\n\t" + body + "}\n",
+			}
+			if p := planFixtureWith(t, extra, "cmd/evener/main_test.go"); !p.runs("race-module-shards/nonagent") {
+				t.Error("a change skips the lane of a test that runs it")
+			}
+		})
+	}
+}
+
 // Production code that lists a repository's files lists the user's
 // repository, not this one, so it reads nothing of a change here.
 func TestProductionListingTrackedFilesIsNotAWholeRepositoryRead(t *testing.T) {
